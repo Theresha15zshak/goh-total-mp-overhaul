@@ -428,6 +428,7 @@ static unsigned char *pak_file(const char *pak, const char *name, size_t *n) {
 }
 
 unsigned char *pvp_pak_file(const char *name, size_t *n) { return pak_file(g_pak, name, n); }
+unsigned char *game_pak_read(const char *pak, const char *name, size_t *n) { return pak_file(pak, name, n); }
 unsigned char *pvp_sound_file(const char *name, size_t *n) { return pak_file(g_sound_pak, name, n); }
 
 // ---- the lobby's player list: MMR under each name (ui.cpp) ------------------------------------------------

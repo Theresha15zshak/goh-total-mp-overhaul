@@ -396,3 +396,31 @@ friend list (eSteamFriend) holding most SteamIDs; eSMInfo = the session list's e
   every name 1..N is taken, N = 5 in the game. The full DLL makes N 9999; the competitive-only build did not
   (now it does), and a game without the DLL (or a friend's) is back at 5. 530210 only tells whether a name is
   an autoreplay; a replay renamed to something else is never chosen for overwriting.
+
+## Custom doctrines (research, 2026-11-25, game 1.069)
+Goal (user): with the competitive switch on, "Create doctrine" in the F7 window builds a doctrine from parts (doctrine
+units by tier, doctrine infantry, a 30% MP discount on a chosen kind of purchase) that replaces the doctrine picked in
+the deck; Germany, late war first; doctrine/command points unchanged; multiplayer from the start.
+- Data (gamelogic.pak, all three files *stored*, compress 0): `set/multiplayer/units/late/units_ger.set` 62968 B,
+  `inf_ger.set` 36299 B, templates in `set/multiplayer/units/settings.set`. Late Germany has 6 doctrines:
+  late_ger_{allround, allround2, defensive, irregular, offensive, support}. Each has 9 doctrine units, blocks
+  `{"doctrine_<x>" (<template> ...) ("doctrine_tN" cool(s) d(<doctrine>) cost(<doctrine points>)) [tags]}`, 3 per tier,
+  plus MP infantry lines `("squad_with<N>types_doc[_i]" side(ger) name(..) d(<doctrine>) ... cd() ci() g() c1().. b(inf1) [i(icon)] t())`
+  in tiers t1..t4 (126 `_doc` lines). Squad MP cost = sum of its soldiers (inf_ger.set) x `scf()` (squad_cost_factor);
+  vehicles/guns `cost(N)`. `{doctrine X}` on an MP purchase makes it doctrine-only (one: panzer4_70_v, allround2).
+- Unit descriptor parser `d4f450` (mp_unit.cpp): score cp cost cost_ap cost_sp round_multiple squad_cost_factor
+  score_factor research_stage(_max) charge{delay interval}(+0x3e0) group button info icon order breed cw content
+  enabled(+0x50f) remove(+0x510) basic not_for_sale(+0x511) not_for_player_sale(+0x512) tags(+0x68) conditions(+0x518,
+  placement conditions only: "barricade") action(+0x848) doctrine(+0x8a8). Descriptor 0x920 bytes, vtable eServer@DDA
+  family (dtor d52640). No data field excludes a purchase for one doctrine: the MP discount must be code.
+- Doctrine list `d51d89` (mp_unit.cpp, "No doctrines found for %s, %s"): walks the global descriptor vector
+  `14b5210..14b5218`, takes each whose tag list (+0x380..+0x388, 0x60 symbols) has the army and the period and whose
+  doctrine (+0x8f8 size) is set, collects +0x8a8, then checks "doctrine/<name>" for each. So the doctrines come from
+  the file: a doctrine's content can be rewritten in the file and the list follows.
+- Readers of +0x8a8 to look at next: spawn menu 234bb0/235140 (eGUI_GC_UnitSpawn 234530), doctrine screen 23b450
+  ("Showing doctrine screen without a selected doctrine"), 5415b0, d51600, 110a60/10ede6/10e361/10dec0.
+- The doctrine a player picked: session card members `{doctrine ...}` (replay.ss), strings 'player.doctrine' and
+  'gih_doctrines' in c684ff, 'player/doctrine' in 2fe0d0. Plan: each player's design goes to every game through Steam
+  lobby member data and to the host's server through the shared memory; every game and the server build the same file
+  at "Create game"; two players on one doctrine with different designs = the host cannot start; designs saved next to
+  the replay.

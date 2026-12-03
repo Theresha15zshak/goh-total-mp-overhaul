@@ -1179,10 +1179,18 @@ static int guard_pierce(void) {
         if (*slot != (uintptr_t)(g_base + PIERCE_FN[i]) || memcmp(g_base + PIERCE_FN[i], PIERCE_INS[i], 12)) return 0;
     }
     for (int i = 0; i < 2; i++) {
-        uint8_t *s = page_alloc(64), *p = s;
+        uint8_t *s = page_alloc(80), *p = s;
         if (!s) return 0;
+        // the whole chain both methods (and 75bdc0 under them) read through: data, its +0x130, that one's +0x80 (a
+        // vector 405150 reads). The same replay, watched further by a friend: +0x120 there, its +0x130 empty (75bdef).
         static const uint8_t check[] = {
             0x48, 0x8b, 0x82, 0x20, 0x01, 0x00, 0x00,   // mov rax, [rdx+0x120]     the hit source's data
+            0x48, 0x85, 0xc0,                           // test rax, rax
+            0x74, 0x26,                                 // jz none (+38: to offset 50)
+            0x48, 0x8b, 0x80, 0x30, 0x01, 0x00, 0x00,   // mov rax, [rax+0x130]
+            0x48, 0x85, 0xc0,                           // test rax, rax
+            0x74, 0x1a,                                 // jz none (+26)
+            0x48, 0x8b, 0x80, 0x80, 0x00, 0x00, 0x00,   // mov rax, [rax+0x80]
             0x48, 0x85, 0xc0,                           // test rax, rax
             0x74, 0x0e,                                 // jz none (past the 14 bytes of the jump)
             0xff, 0x25, 0, 0, 0, 0};                    // jmp [rip+0]: the game's method
@@ -1732,7 +1740,9 @@ static DWORD WINAPI worker(LPVOID _) {
         balance_tick();
 #ifndef COMPETITIVE_ONLY
         music_tick(g_prep ? -1 : battle, game_ms(), match_players());
+        soap_tick(!g_prep && (battle || core));   // not while a replay is prepared for jumps
 #endif   // nothing plays while a replay is run through
+        perf_battle(!g_prep && battle && !core, game_ms());   // live matches only: a replay runs no server
         if (!core) {
             // outside a replay the pacing patch must never stay on: it would touch online games
             set_ratio_patch(0);
@@ -1835,7 +1845,10 @@ static void startup(HMODULE self) {
         pathing_init(g_base, server_ini, 1);
         balance_install(g_base, g_dir, page_alloc, patch, 1);
         day_install(g_base, patch, 1);
-        pathing_install(g_base, page_alloc, patch);
+        // [debug] server_pathing=0: the squads' order handling stays vanilla in the server (a host lag test, 2026-11-29)
+        if (GetPrivateProfileIntA("debug", "server_pathing", 1, server_ini)) pathing_install(g_base, page_alloc, patch);
+        else rc_log("server: pathing changes off (server_pathing=0)");
+        if (GetPrivateProfileIntA("debug", "perf", 1, server_ini)) perf_start(1);
         rc_log("server: loaded at %p", self);
         return;
     }
@@ -1908,6 +1921,10 @@ static void startup(HMODULE self) {
     rc_log("music hook %s", g_media_ok ? "ready" : "unavailable (code mismatch)");
     rc_log("seek without drawing %s", PART("filter") && hook_filter(FN_RENDER_SCREEN, RENDER_SCREEN_INS, render_filter) ? "ready" : "unavailable (code mismatch)");
     if (PART("music")) music_start(g_dir);
+    if (PART("perf")) perf_start(0);
+#ifndef COMPETITIVE_ONLY
+    if (PART("soap")) soap_start(g_dir);
+#endif
     if (PART("online")) online_start(g_dir);
     if (PART("pvp")) pvp_install(g_base, g_dir, page_alloc, patch);
     void *qpc = (void *)GetProcAddress(GetModuleHandleA("kernel32.dll"), "QueryPerformanceCounter");

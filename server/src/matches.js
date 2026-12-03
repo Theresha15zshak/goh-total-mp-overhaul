@@ -99,6 +99,10 @@ export async function report(req, env) {
   const selfFp = id => sha256(base + ':self:' + id);
   const self = r.players.every(p => p.out === 'n' || (p.out === 'q' && p.id === r.reporter)) && r.players.some(p => p.out === 'q');
   const fp = self ? await selfFp(r.reporter) : base;
+  // A leaver's own report that comes after the match's report: that one has rated him already. Match 396 (2026-11-29): Diversant's
+  // client sent its report a day late and he lost twice for one 1v1. The other order is handled below (p.paid).
+  if (self && await env.DB.prepare('SELECT 1 FROM matches m JOIN match_players p ON p.match_id = m.id WHERE m.fp = ?1 AND p.steam_id = ?2')
+    .bind(base, r.reporter).first()) return [200, 'already rated'];
   const old = await env.DB.prepare('SELECT * FROM matches WHERE fp = ?1 ORDER BY id DESC LIMIT 1').bind(fp).first();
   if (old) return [200, await again(env, old, r, now)];
   if (!self) for (const p of r.players) {

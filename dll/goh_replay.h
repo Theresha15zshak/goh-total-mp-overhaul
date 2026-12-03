@@ -74,6 +74,33 @@ int music_block_game_music(void);           // the game wants a /music/ track: 1
 void music_save(void);                       // the panel changed enabled/volume
 void music_open_folder(void);
 
+// ---- perf.c: where a match's time goes (game and server), a log line every 10 s ----
+void perf_start(int server);
+// the REA replay fix run from the mod (rea.c): what runs it this time
+enum { REA_OFF, REA_OURS, REA_FILE_PORT, REA_FILE_OLD, REA_FILE_OTHER };
+int rea_start(const char *dir, int server, int on);
+extern int g_rea_state;
+void perf_battle(int on, int game_ms);       // game: worker thread, every 50 ms
+void perf_frame(void);                       // game: ui thread, every presented frame
+
+// ---- soap clips (soap.cpp): the player's own videos in a corner of the screen, Shift+F5; this PC only ----
+typedef struct {
+    volatile int loading, in_game;      // the two switches: over loading screens, over battles and replays
+    volatile int muted, skip;
+    volatile float volume, size;        // size: the picture's height as a part of the screen's
+    volatile int corner;                // 0 top left, 1 top right, 2 bottom left, 3 bottom right
+    volatile int playing, loading_now, files;
+    char now[128];                      // the clip playing (UTF-8)
+} SoapCtl;
+extern SoapCtl g_soap;
+void soap_start(const char *dir);
+void soap_save(void);
+void soap_open_folder(void);
+void soap_rescan(void);
+void soap_tick(int in_game);                 // worker thread, every 50 ms
+void soap_frame(int foreground);             // ui thread, every presented frame
+int soap_picture(uint32_t *out, int cap, int *w, int *h, LONG *seq);   // 1 = a new picture copied out
+
 // ---- snapshots (snap.c): the game's heap in a range of ours, so it can be put back ----
 int snap_install(uint8_t *exe);              // DllMain, before the game's CRT starts
 int snap_owns(const void *p);
@@ -123,6 +150,80 @@ void balance_dump(const char *why);
 // is up); goh_online.ini [ui] language=ru|en sets it by hand. Every text of ours is TR("по-русски", "in English").
 int lang_en(void);
 #define TR(ru, en) (lang_en() ? (en) : (ru))
+
+// ---- custom doctrines (doctrine.c, the constructor in ui.cpp) ----
+#define DOC_ARMY_N 2
+enum { DOC_GER, DOC_RUS };
+#define DOCTRINE_N 11                       // late war: Germany's six, then the Soviet Union's five
+#define DOC_MAX_UNITS 160
+#define DOC_MAX_INFS 160
+#define DOC_MAX_INF_SLOTS 10
+typedef struct { char id[80], name[80], icon[96]; int doctrine, tier, cool, cost, start, end, star, role, tiers; } DocUnit;   // star: a centrepiece; role DOC_ROLE_*; tiers: bits 1 << tier it may stand in
+typedef struct { char key[80], name[80], icon[96]; int doctrine, tier, cd, nlines, line_off[4], line_len[4]; char names[4][80]; int cls; } DocInf;   // cls DOC_INF_*
+#define DOC_MAX_MPS 64
+#define DOC_MAX_DISC 3
+// an MP purchase a doctrine may have cheaper (doctrine.c MP_DISCOUNT)
+typedef struct { char id[48], name[80], icon[96], side[8], period[8], tags[64], group[16], button[16], crew[2][48];
+                 int pct, cost, cd, ci, cw, cp, close, end, army; } DocMp;
+extern DocMp g_doc_mps[DOC_MAX_MPS];
+extern int g_doc_nmps;
+int doc_mp_listed(const char *id, size_t n);
+int doc_mp_price(int m);
+typedef struct { int on, tpl; int unit[3][3]; int inf[DOC_MAX_INF_SLOTS]; int disc[DOC_MAX_DISC]; } DocDesign;   // indexes into the parts, -1 empty; tpl: DOC_TPL; disc: g_doc_mps
+extern const char *const DOC_IDS[DOCTRINE_N];
+extern const int DOC_ARMY[DOCTRINE_N];
+extern const char *const DOC_SIDE[DOC_ARMY_N];
+int doc_local(int d);
+extern int g_doc_unit0[DOC_ARMY_N], g_doc_nunit_a[DOC_ARMY_N], g_doc_inf0[DOC_ARMY_N], g_doc_ninf_a[DOC_ARMY_N], g_doc_mp0[DOC_ARMY_N], g_doc_nmp_a[DOC_ARMY_N];
+int doc_roster_army(const char *path, size_t n);                  // "late/units_<side>.set": its army, else -1
+int doc_is_game_roster(int army, const unsigned char *b, size_t n);   // the game's own file, as read at start
+extern DocUnit g_doc_units[DOC_MAX_UNITS];
+extern int g_doc_nunits;
+extern DocInf g_doc_infs[DOC_MAX_INFS];
+extern int g_doc_ninfs;
+extern volatile long g_doc_ready, g_doc_rev;
+void doc_init(const char *dir);
+void doc_vanilla(int d, DocDesign *out);
+void doc_get(int d, DocDesign *out);
+void doc_set(int d, const DocDesign *in);
+int doc_any_on(void);
+unsigned char *doc_build(const unsigned char *src, size_t n, size_t *out_n, char *what, size_t wcap, int army);
+// The constructor's rules (doctrine.c "rules"): a template gives each cell the roles it takes; a unit only in its own tier
+// (a few may stand in more); one star per tier, at most DOC_MAX_STARS per doctrine; with two stars a star from another
+// doctrine pays +DOC_TAX_STAR % DP price and cooldown (+DOC_TAX_STAR_NEAR % in neighbouring tiers); banned pairs; no unit
+// twice. A design out of the rules is not used (the game's doctrine is).
+enum { DOC_ROLE_LIGHT, DOC_ROLE_FIREV, DOC_ROLE_DROP, DOC_ROLE_TANK, DOC_ROLE_CLOSE, DOC_ROLE_ARTY, DOC_ROLE_ROCKET, DOC_ROLE_AT,
+       DOC_ROLE_CALL, DOC_ROLE_SUPPORT, DOC_ROLE_N };   // FIREV fire-support vehicles, DROP the 251/17 drop, CLOSE close-support guns, CALL air and spotters
+#define DOC_TPL_N 5
+typedef struct { const char *name_ru, *name_en, *what_ru, *what_en; int cell[3][3]; } DocTemplate;   // cell: bits 1 << role
+extern const DocTemplate DOC_TPL[DOC_TPL_N];
+enum { DOC_BAD_STAR_TIER = 1, DOC_BAD_STARS = 2, DOC_BAD_TIER = 4, DOC_BAD_ROLE = 8, DOC_BAD_PAIR = 16, DOC_BAD_TWICE = 32,
+       DOC_BAD_INF_TIER = 64, DOC_BAD_INF_MIX = 128, DOC_BAD_INF_ELITE = 256 };
+// Infantry: a roster is even (good squads, no elite) or elite (at most DOC_INF_MAX_ELITE elite, the rest normal); a squad
+// in a cell of its tier (DOC_INF_TIER), once by its name.
+enum { DOC_INF_NORMAL, DOC_INF_GOOD, DOC_INF_ELITE };
+#define DOC_INF_MAX_ELITE 2
+extern const int DOC_INF_TIER[DOC_MAX_INF_SLOTS];
+#define DOC_MAX_STARS 2
+#define DOC_TAX_STAR 20
+#define DOC_TAX_STAR_NEAR 40
+typedef struct {
+    int cost[3][3], cool[3][3], tax[3][3];   // a cell's DP price and cooldown in the match, and the % added to the price
+    unsigned cell_bad[3][3];                  // the rules a cell breaks (DOC_BAD_*)
+    int pair_with[3][3];                      // the part a cell may not go with (-1)
+    int stars, star_tier[3], adjacent;        // adjacent: stars in neighbouring tiers
+    unsigned inf_bad[DOC_MAX_INF_SLOTS];      // infantry cells: DOC_BAD_*
+    int inf_n, inf_good, inf_elite;
+    unsigned bad;
+} DocScore;
+int doc_star(int part);
+int doc_banned(int a, int b);                         // parts a and b never go together
+int doc_cell_takes(int tpl, int tier, int slot, int part);
+int doc_inf_takes(int slot, int part);                 // the squad's tier is the cell's   // tier 1..3: the part may stand in that cell
+void doc_score(const DocDesign *g, int doctrine, DocScore *out);
+unsigned char *game_pak_read(const char *pak, const char *name, size_t *n);   // an entry stored in a pak, malloc'd
+unsigned char *doc_scene_file(const char *name, size_t *n);                 // scene.pak, malloc'd
+
 
 // ---- who is online with the mod (online.c, our server goh-online) ----
 #define ONLINE_MAX 200
@@ -281,10 +382,6 @@ extern int g_census_auto;                   // [debug] census=1: also when the r
 
 void rc_send(int cmd, double arg);
 void rc_log(const char *fmt, ...);
-// the REA replay fix run from the mod (rea.c): what runs it this time
-enum { REA_OFF, REA_OURS, REA_FILE_PORT, REA_FILE_OLD, REA_FILE_OTHER };
-int rea_start(const char *dir, int server, int on);
-extern int g_rea_state;
 extern int g_ui_draw;                // ui.cpp, [debug] ui_draw=0: the panel draws nothing
 void ui_present(void *device);   // ui.cpp: the game is about to present its frame (eRenderDevice*)
 

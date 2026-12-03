@@ -31,12 +31,15 @@ static volatile bool g_ready;
 static volatile bool g_visible = true;  // Shift+F8
 static volatile bool g_charts;          // match charts window: Shift+F9, the panel button, or the results page
 static volatile bool g_music_win;       // music window: Shift+F10
+static volatile bool g_soap_win;        // soap clips window: Shift+F5
 #ifdef COMPETITIVE_ONLY
 static volatile bool g_balance_win = true;   // the test build opens with its switch on screen
 #else
 static volatile bool g_balance_win;     // balance switch: Shift+F7
 #endif
 static volatile bool g_online_win;      // who is online with the mod: Shift+F6
+static volatile bool g_doc_win;         // the doctrine constructor (the balance window's button)
+static bool doc_shown();
 static bool g_chat_tab;                 // the lobby's chat panel shows a tab of ours (lobby_chat_tab)
 static bool g_lobby_list;               // ... and it is LOBBY LIST, not GLOBAL CHAT
 static bool g_card_open;                // a player's card is on screen
@@ -109,6 +112,78 @@ static bool prep_shown() { return g_ctl.preparing && g_ctl.state != ST_IDLE; }
 #endif
 static bool balance_shown() { return g_balance_win; }
 static bool online_shown() { return g_online_win; }
+#ifdef GOH_DOOM
+// Shift+F3: the original Doom (dll/doom.c), a personal build only
+extern "C" int doom_toggle(void), doom_shown(void), doom_running(void), doom_frame(uint32_t *out, LONG *seq);
+extern "C" const char *doom_message(void);
+extern "C" void doom_key(int pressed, unsigned vk);
+extern "C" void doom_mouse(int dx, int buttons);
+static const int DOOM_W = 640, DOOM_H = 400;
+static ID3D11Texture2D *g_doom_tex;
+static ID3D11ShaderResourceView *g_doom_srv;
+static void doom_window() {
+    static uint32_t px[DOOM_W * DOOM_H];
+    static LONG seq = -1;
+    if (g_dev && !g_doom_tex) {
+        D3D11_TEXTURE2D_DESC td = {};
+        td.Width = DOOM_W; td.Height = DOOM_H; td.MipLevels = 1; td.ArraySize = 1;
+        td.Format = DXGI_FORMAT_B8G8R8X8_UNORM; td.SampleDesc.Count = 1;
+        td.Usage = D3D11_USAGE_DYNAMIC; td.BindFlags = D3D11_BIND_SHADER_RESOURCE; td.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+        if (SUCCEEDED(g_dev->CreateTexture2D(&td, nullptr, &g_doom_tex))) g_dev->CreateShaderResourceView(g_doom_tex, nullptr, &g_doom_srv);
+    }
+    if (g_doom_tex && doom_frame(px, &seq)) {
+        D3D11_MAPPED_SUBRESOURCE m;
+        if (SUCCEEDED(g_ctx->Map(g_doom_tex, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
+            for (int y = 0; y < DOOM_H; y++) memcpy((uint8_t *)m.pData + y * m.RowPitch, px + y * DOOM_W, DOOM_W * 4);
+            g_ctx->Unmap(g_doom_tex, 0);
+        }
+    }
+    ImGuiIO &io = ImGui::GetIO();
+    // the mouse turns: the cursor is kept in the window's middle and its moves go to Doom
+    static bool held;
+    if (doom_running() && GetForegroundWindow() == g_hwnd) {
+        RECT rc;
+        GetClientRect(g_hwnd, &rc);
+        POINT mid = {(rc.left + rc.right) / 2, (rc.top + rc.bottom) / 2}, at;
+        ClientToScreen(g_hwnd, &mid);
+        GetCursorPos(&at);
+        int buttons = ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) ? 1 : 0) | ((GetAsyncKeyState(VK_RBUTTON) & 0x8000) ? 2 : 0) |
+                      ((GetAsyncKeyState(VK_MBUTTON) & 0x8000) ? 4 : 0);
+        doom_mouse(held ? at.x - mid.x : 0, buttons);
+        SetCursorPos(mid.x, mid.y);
+        held = true;
+    } else held = false;
+    // Doom's 320x200 was shown on 4:3 screens: the picture is stretched to 4:3, as it was meant to be seen
+    float h = io.DisplaySize.y * 0.72f, w = h * 4.f / 3.f;
+    ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowBgAlpha(1.f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+    ImGui::Begin("##doom", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
+                                      ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_AlwaysAutoResize);
+    if (doom_running() && g_doom_srv) {
+        ImGui::Image((ImTextureID)g_doom_srv, ImVec2(w, h));
+        ImGui::Dummy(ImVec2(0, 4));
+        ImGui::Indent(10);
+        ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(230, 220, 200, 255));
+        ImGui::TextUnformatted(TR("WASD — ходить и стрейф     мышь или стрелки — поворот     ЛКМ или Ctrl — огонь     ПКМ, E или пробел — открыть дверь",
+                                  "WASD — walk and strafe     mouse or arrows — turn     left button or Ctrl — fire     right button, E or Space — open"));
+        ImGui::TextUnformatted(TR("Shift — бег     1–7 — оружие     Tab — карта     Esc — меню Doom (новая игра, сохранить, выход)     Shift+F3 — закрыть / пауза",
+                                  "Shift — run     1–7 — weapons     Tab — map     Esc — Doom's menu (new game, save, quit)     Shift+F3 — close / pause"));
+        ImGui::PopStyleColor();
+        ImGui::Unindent(10);
+    } else {
+        ImGui::Dummy(ImVec2(w, 40));
+        ImGui::Indent(20);
+        ImGui::TextWrapped("%s", doom_message());
+        ImGui::Unindent(20);
+        ImGui::Dummy(ImVec2(w, 20));
+    }
+    ImGui::End();
+    ImGui::PopStyleVar();
+}
+#else
+static int doom_shown(void) { return 0; }
+#endif
 // asked once, outside battles: may we show this player in the online list
 // the Steam sign-in window (login_window)
 static bool g_login_win = true;         // this session: "Позже" puts it away
@@ -157,6 +232,18 @@ static void hotkeys() {
         }
         was[i] = down;
     }
+#ifndef COMPETITIVE_ONLY
+    static bool soap_was;                    // Shift+F5: soap clips
+    bool soap_down = fg && shift && (GetAsyncKeyState(VK_F5) & 0x8000);
+    if (soap_down && !soap_was) g_soap_win = !g_soap_win;
+    soap_was = soap_down;
+#endif
+#ifdef GOH_DOOM
+    static bool doom_was;                    // Shift+F3: Doom
+    bool doom_down = fg && shift && (GetAsyncKeyState(VK_F3) & 0x8000);
+    if (doom_down && !doom_was) doom_toggle();
+    doom_was = doom_down;
+#endif
     static bool census_was;                  // Ctrl+F12: memory census (census.c)
     bool census = fg && (GetAsyncKeyState(VK_F12) & 0x8000) && (GetAsyncKeyState(VK_CONTROL) & 0x8000);
     if (census && !census_was) census_run("Ctrl+F12", g_census_game, g_census_page);
@@ -244,9 +331,25 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l) {
         if (m == WM_LBUTTONDOWN || m == WM_LBUTTONDBLCLK) return 0;
         if (m == WM_INPUT && raw_left_down(l)) return DefWindowProcW(h, m, w, l);
     }
+#ifdef GOH_DOOM
+    if (g_ready && doom_shown()) {
+        bool shift_f3 = (m == WM_KEYDOWN || m == WM_KEYUP) && w == VK_F3 && (GetKeyState(VK_SHIFT) & 0x8000);
+        if (!shift_f3 && (m == WM_KEYDOWN || m == WM_SYSKEYDOWN || m == WM_KEYUP || m == WM_SYSKEYUP)) {
+            if (!(m == WM_KEYDOWN || m == WM_SYSKEYDOWN) || !(l & (1 << 30))) doom_key(m == WM_KEYDOWN || m == WM_SYSKEYDOWN, (unsigned)w);
+            return 0;
+        }
+        if (m == WM_CHAR || m == WM_SYSCHAR) return 0;
+        if (m == WM_INPUT && raw_keyboard(l)) return DefWindowProcW(h, m, w, l);
+        // the mouse is Doom's too (doom_window reads it): no clicks, scrolls or moves for the game
+        if (doom_running()) {
+            if ((m >= WM_MOUSEFIRST && m <= WM_MOUSELAST) || m == WM_MOUSEHWHEEL) return 0;
+            if (m == WM_INPUT) return DefWindowProcW(h, m, w, l);
+        }
+    }
+#endif
     if (g_ready) {
-        if (panel_shown() || charts_shown() || music_shown() || prep_shown() || balance_shown() || online_shown() ||
-            consent_shown() || login_shown() || about_shown() || g_integrity_click || g_pvp_drawn || g_chat_drawn || camo_shown() || g_card_open) {
+        if (panel_shown() || charts_shown() || music_shown() || prep_shown() || balance_shown() || doc_shown() || online_shown() ||
+            consent_shown() || login_shown() || about_shown() || g_integrity_click || g_pvp_drawn || g_chat_drawn || camo_shown() || g_card_open || doom_shown() || g_soap_win) {
             ImGui_ImplWin32_WndProcHandler(h, m, w, l);
             // typing into our chat line: the keys are not the game's
             if (ImGui::GetIO().WantTextInput && ((m >= WM_KEYFIRST && m <= WM_KEYLAST) || (m == WM_INPUT && raw_keyboard(l))))
@@ -607,6 +710,101 @@ static void prep_window() {
     ImGui::End();
 }
 
+// ---- soap clips (soap.cpp) ----------------------------------------------------------------------------
+#ifndef COMPETITIVE_ONLY
+static ID3D11Texture2D *g_soap_tex;
+static ID3D11ShaderResourceView *g_soap_srv;
+static int g_soap_tw, g_soap_th;
+static uint32_t *g_soap_px;             // 1280x1280 at most (soap.cpp scales clips to 720 and under)
+static const int SOAP_PX_CAP = 1280 * 1280;
+
+// the picture in the top left corner, on the background list: under our windows, never taking a click from the game
+static void soap_video() {
+    static LONG seq = -1;
+    static int w, h;
+    if (!g_soap.playing) { seq = -1; return; }
+    if (!g_soap_px) g_soap_px = (uint32_t *)VirtualAlloc(nullptr, SOAP_PX_CAP * 4, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    if (g_soap_px && soap_picture(g_soap_px, SOAP_PX_CAP, &w, &h, &seq)) {
+        if (!g_soap_tex || w != g_soap_tw || h != g_soap_th) {
+            if (g_soap_srv) { g_soap_srv->Release(); g_soap_srv = nullptr; }
+            if (g_soap_tex) { g_soap_tex->Release(); g_soap_tex = nullptr; }
+            D3D11_TEXTURE2D_DESC td = {};
+            td.Width = (UINT)w; td.Height = (UINT)h; td.MipLevels = 1; td.ArraySize = 1;
+            td.Format = DXGI_FORMAT_B8G8R8A8_UNORM; td.SampleDesc.Count = 1;
+            td.Usage = D3D11_USAGE_DYNAMIC; td.BindFlags = D3D11_BIND_SHADER_RESOURCE; td.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+            if (SUCCEEDED(g_dev->CreateTexture2D(&td, nullptr, &g_soap_tex))) g_dev->CreateShaderResourceView(g_soap_tex, nullptr, &g_soap_srv);
+            g_soap_tw = w; g_soap_th = h;
+        }
+        D3D11_MAPPED_SUBRESOURCE m;
+        if (g_soap_tex && SUCCEEDED(g_ctx->Map(g_soap_tex, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
+            for (int y = 0; y < h; y++) memcpy((uint8_t *)m.pData + (size_t)y * m.RowPitch, g_soap_px + (size_t)y * w, (size_t)w * 4);
+            g_ctx->Unmap(g_soap_tex, 0);
+        }
+    }
+    if (!g_soap_srv || g_soap_tw <= 0 || g_soap_th <= 0) return;
+    ImGuiIO &io = ImGui::GetIO();
+    float k = io.DisplaySize.y / 1080.f;
+    float sh = io.DisplaySize.y * std::max(0.15f, std::min(0.7f, (float)g_soap.size));
+    float sw = sh * g_soap_tw / g_soap_th;
+    if (sw > io.DisplaySize.x * 0.45f) { sw = io.DisplaySize.x * 0.45f; sh = sw * g_soap_th / g_soap_tw; }
+    // the corner the player chose (Shift+F5), 14 px of a 1080p screen off its edges
+    float m = floorf(14 * k);
+    int c = g_soap.corner & 3;
+    ImVec2 a(c & 1 ? floorf(io.DisplaySize.x - m - sw) : m, c & 2 ? floorf(io.DisplaySize.y - m - sh) : m), b(a.x + sw, a.y + sh);
+    ImDrawList *dl = ImGui::GetBackgroundDrawList();
+    dl->AddRectFilled(ImVec2(a.x - 2, a.y - 2), ImVec2(b.x + 2, b.y + 2), IM_COL32(20, 20, 20, 220));
+    dl->AddImage((ImTextureID)g_soap_srv, a, b);
+    dl->AddRect(ImVec2(a.x - 2, a.y - 2), ImVec2(b.x + 2, b.y + 2), IM_COL32(178, 135, 84, 255));
+}
+
+static void soap_window() {
+    float k = ImGui::GetFontSize() / 18.f;
+    ImGui::SetNextWindowPos(ImVec2(ImGui::GetIO().DisplaySize.x * 0.5f, 120 * k), ImGuiCond_FirstUseEver, ImVec2(0.5f, 0));
+    ImGui::SetNextWindowSize(ImVec2(470 * k, 0), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowBgAlpha(0.92f);
+    bool open = true;
+    if (!ImGui::Begin(TR("Мыло###goh_soap", "Soap###goh_soap"), &open, ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoCollapse |
+                                                         ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::End();
+        g_soap_win = open;
+        return;
+    }
+    bool ld = g_soap.loading != 0, gm = g_soap.in_game != 0, mu = g_soap.muted != 0;
+    if (ImGui::Checkbox(TR("Мыло во время загрузки", "Soap during loading"), &ld)) { g_soap.loading = ld; soap_save(); }
+    if (ImGui::Checkbox(TR("Мыло во время игры", "Soap during the game"), &gm)) { g_soap.in_game = gm; soap_save(); }
+    if (ImGui::Checkbox(TR("Без звука", "Muted"), &mu)) { g_soap.muted = mu; soap_save(); }
+    float vol = g_soap.volume * 100, size = g_soap.size * 100;
+    ImGui::SetNextItemWidth(260 * k);
+    if (ImGui::SliderFloat(TR("Громкость", "Volume"), &vol, 0, 100, "%.0f%%")) g_soap.volume = vol / 100;
+    if (ImGui::IsItemDeactivatedAfterEdit()) soap_save();
+    ImGui::SetNextItemWidth(260 * k);
+    if (ImGui::SliderFloat(TR("Размер", "Size"), &size, 15, 70, TR("%.0f%% экрана", "%.0f%% of the screen"))) g_soap.size = size / 100;
+    if (ImGui::IsItemDeactivatedAfterEdit()) soap_save();
+    // the corner: four buttons laid out like the screen's corners
+    ImGui::TextUnformatted(TR("Угол экрана:", "Screen corner:"));
+    static const char *const CORNER_RU[4] = {"Слева сверху", "Справа сверху", "Слева снизу", "Справа снизу"};
+    static const char *const CORNER_EN[4] = {"Top left", "Top right", "Bottom left", "Bottom right"};
+    for (int i = 0; i < 4; i++) {
+        if (i & 1) ImGui::SameLine(200 * k);
+        if (ImGui::RadioButton(TR(CORNER_RU[i], CORNER_EN[i]), (g_soap.corner & 3) == i)) { g_soap.corner = i; soap_save(); }
+    }
+    ImGui::Separator();
+    ImGui::PushStyleColor(ImGuiCol_Text, ACCENT);
+    if (!g_soap.files) ImGui::TextWrapped("%s", TR("В папке soap нет видео: положите туда свои mp4", "No videos in the soap folder: put your mp4 files there"));
+    else if (g_soap.playing) ImGui::TextWrapped(TR("Играет: %s", "Playing: %s"), g_soap.now);
+    else ImGui::TextWrapped("%s", TR("Ждёт загрузки или боя", "Waiting for a loading screen or a battle"));
+    ImGui::PopStyleColor();
+    ImGui::TextDisabled(TR("Видео в папке: %d · видят только на этом ПК", "Videos in the folder: %d · seen on this PC only"), g_soap.files);
+    if (ImGui::Button(TR("ОТКРЫТЬ ПАПКУ SOAP", "OPEN THE SOAP FOLDER"))) soap_open_folder();
+    ImGui::SameLine();
+    if (ImGui::Button(TR("ОБНОВИТЬ", "RESCAN"))) soap_rescan();
+    if (g_soap.playing) { ImGui::SameLine(); if (ImGui::Button(TR("СЛЕДУЮЩЕЕ", "NEXT"))) g_soap.skip = 1; }
+    ImGui::TextDisabled("%s", TR("mp4, mov, wmv · Shift+F5 — скрыть", "mp4, mov, wmv · Shift+F5 to hide"));
+    ImGui::End();
+    g_soap_win = open;
+}
+#endif
+
 // ---- music --------------------------------------------------------------------------------------------
 static void music_window() {
     ImGuiIO &io = ImGui::GetIO();
@@ -674,6 +872,22 @@ static void balance_window() {
         else ImGui::TextDisabled("%s", TR("Действует на следующий матч или реплей, который вы запустите.", "Applies to the next match or replay you start."));
         bool run = g_autorun;
         if (ImGui::Checkbox(TR("Автобег (тест): пехота бежит с одного ПКМ", "Auto-run (test): infantry runs on one right click"), &run)) g_autorun = run;
+        ImGui::Separator();
+        ImGui::PushFont(ui_button_font());
+        bool can = g_doc_ready > 0;
+        ImGui::BeginDisabled(!can);
+        if (ImGui::Button(TR("СОЗДАТЬ ДОКТРИНУ", "CREATE DOCTRINE"), ImVec2(-FLT_MIN, 40 * k))) g_doc_win = !g_doc_win;
+        ImGui::EndDisabled();
+        ImGui::PopFont();
+        if (!can) ImGui::TextDisabled("%s", g_doc_ready < 0 ? TR("Конструктор недоступен: файлы игры не те (goh_replay.log)", "No constructor: the game's files are not as expected (goh_replay.log)")
+                                                           : TR("Конструктор загружается...", "The constructor is loading..."));
+        else {
+            int on = 0;
+            for (int d = 0; d < DOCTRINE_N; d++) { DocDesign x; doc_get(d, &x); on += x.on; }
+            if (on) ImGui::TextColored(ImColor(235, 178, 108), TR("Своих доктрин включено: %d (Германия и СССР, конец войны)", "Custom doctrines on: %d (Germany and the USSR, late war)"), on);
+            else ImGui::TextDisabled("%s", TR("Германия и СССР, конец войны: соберите доктрину из любых юнитов", "Germany and the USSR, late war: build a doctrine from any units"));
+        }
+        ImGui::Separator();
         ImGui::Text(TR("Версия баланса: %s", "Balance version: %s"), g_balance_tag);
         ImGui::PushStyleColor(ImGuiCol_Text, ACCENT);
         ImGui::TextWrapped("%s", TR("Игры это пока не сверяют: у всех игроков матча должны быть эта же версия и галочка, иначе рассинхрон или вылет.",
@@ -2996,6 +3210,1030 @@ static void farshoot_text() {
     dl->AddText(font, font->FontSize, at, beyond ? IM_COL32(255, 70, 60, 255) : IM_COL32(245, 245, 240, 255), text);
 }
 
+// ---- the doctrine constructor (doctrine.c): a doctrine built from parts, as the game's own doctrine preview ------------
+// Left the parts (doctrine units or infantry), right the design: three tiers of three units and ten infantry purchases.
+// Drag a card onto a cell, or click it (it goes to the first free cell of its own tier); drag between cells to swap;
+// right click a cell to empty it. Every change is saved (goh_doctrines.ini) and counts for the next match or replay
+// started with the competitive switch on.
+static const char *DOC_NAMES[DOCTRINE_N][2] = {{"Универсальная", "All-Round"}, {"Универсальная (Запад)", "All-Round (West)"},
+                                              {"Оборонительная", "Defensive"}, {"Иррегулярная", "Irregular"},
+                                              {"Наступательная", "Offensive"}, {"Поддержки", "Support"},
+                                              {"Универсальная", "All-Round"}, {"Оборонительная", "Defensive"}, {"Иррегулярная", "Irregular"},
+                                              {"Ленд-лиз", "Lend-Lease"}, {"Поддержки", "Support"}};
+static const char *ARMY_NAMES[DOC_ARMY_N][2] = {{"ГЕРМАНИЯ", "GERMANY"}, {"СССР", "SOVIET UNION"}};
+static const char *doc_name(int d) { return d >= 0 && d < DOCTRINE_N ? TR(DOC_NAMES[d][0], DOC_NAMES[d][1]) : "?"; }
+static const char *ROMAN_T[5] = {"", "I", "II", "III", "IV"};
+static const ImU32 DOC_GOLD = IM_COL32(178, 135, 84, 255), DOC_GOLD_HI = IM_COL32(235, 178, 108, 255);
+static const ImU32 DOC_TIER = IM_COL32(178, 149, 87, 255);       // the game's tier mark (B29557)
+static const ImU32 DOC_RED = IM_COL32(214, 78, 58, 255), DOC_GREEN = IM_COL32(126, 196, 112, 255), DOC_ORANGE = IM_COL32(232, 146, 60, 255);
+static const ImU32 DOC_STAR = IM_COL32(246, 196, 84, 255);
+// a five-pointed star (the game's font has no such glyph)
+static void doc_star_shape(ImDrawList *dl, ImVec2 c, float r, ImU32 col, bool filled = true) {
+    ImVec2 p[10];
+    for (int i = 0; i < 10; i++) {
+        float a = -IM_PI / 2 + i * IM_PI / 5, rr = i % 2 ? r * .45f : r;
+        p[i] = ImVec2(c.x + cosf(a) * rr, c.y + sinf(a) * rr);
+    }
+    if (filled) for (int i = 0; i < 10; i++) dl->AddTriangleFilled(c, p[i], p[(i + 1) % 10], col);
+    else dl->AddPolyline(p, 10, col, ImDrawFlags_Closed, 1.5f);
+}
+// a star in front of an ImGui text line
+static void doc_star_inline(ImU32 col = DOC_STAR) {
+    float h = ImGui::GetTextLineHeight();
+    ImVec2 c = ImGui::GetCursorScreenPos();
+    doc_star_shape(ImGui::GetWindowDrawList(), ImVec2(c.x + h * .5f, c.y + h * .5f), h * .45f, col);
+    ImGui::Dummy(ImVec2(h, h));
+    ImGui::SameLine(0, 4);
+}
+
+// the cards' pictures: the game's 144x72 unit icons, loaded once each
+struct DocIcon { char path[96]; ID3D11ShaderResourceView *srv; bool tried; };
+static DocIcon g_doc_icons[256];
+static int g_doc_nicons;
+static ID3D11ShaderResourceView *doc_icon(const char *path) {
+    if (!path[0] || !g_dev) return nullptr;
+    for (int i = 0; i < g_doc_nicons; i++) if (!strcmp(g_doc_icons[i].path, path)) return g_doc_icons[i].srv;
+    if (g_doc_nicons >= 256) return nullptr;
+    DocIcon &ic = g_doc_icons[g_doc_nicons++];
+    snprintf(ic.path, sizeof ic.path, "%s", path);
+    ic.tried = true;
+    size_t n = 0;
+    unsigned char *f = doc_scene_file(path, &n);
+    int w = 0, h = 0;
+    unsigned char *px = f ? tga_bgra(f, n, &w, &h) : nullptr;
+    free(f);
+    if (!px) return nullptr;
+    D3D11_TEXTURE2D_DESC td = {};
+    td.Width = w; td.Height = h; td.MipLevels = 1; td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_B8G8R8A8_UNORM; td.SampleDesc.Count = 1; td.Usage = D3D11_USAGE_IMMUTABLE;
+    td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    D3D11_SUBRESOURCE_DATA sd = {px, (UINT)w * 4, 0};
+    ID3D11Texture2D *tex = nullptr;
+    if (SUCCEEDED(g_dev->CreateTexture2D(&td, &sd, &tex))) { g_dev->CreateShaderResourceView(tex, nullptr, &ic.srv); tex->Release(); }
+    free(px);
+    return ic.srv;
+}
+
+static bool doc_shown() { return g_doc_win && g_doc_ready > 0; }
+
+// what is dragged: a part (from the left) or a cell (from the right)
+struct DocDrag { int kind; int part; int tier, slot; };   // kind 0 unit, 1 infantry; tier -1 = from the parts
+
+enum { CARD_EMPTY = 1, CARD_HOT = 2, CARD_USED = 4, CARD_DROP = 8, CARD_MOVED = 16, CARD_OK = 32, CARD_BAD = 64, CARD_DIM = 128 };
+// one card as the game's doctrine preview draws them: the picture, the tier in gold, the name, the price
+static void doc_card(ImDrawList *dl, ImVec2 a, ImVec2 b, float s, const char *icon, int tier, const char *name, const char *price,
+                     int flags, const char *empty_hint, int star = 0, int tax = 0, const char *badge = nullptr, ImU32 badge_col = 0) {
+    dl->AddRectFilled(a, b, IM_COL32(16, 17, 18, 235));
+    if (flags & CARD_EMPTY) {
+        // a free cell: dashed gold frame, a plus and what goes there; while dragging green (it fits) or red (it does not)
+        ImU32 c = flags & CARD_BAD ? DOC_RED : flags & CARD_OK ? DOC_GREEN : flags & CARD_DROP ? DOC_GOLD_HI : IM_COL32(90, 82, 70, 255);
+        if (flags & (CARD_OK | CARD_BAD)) dl->AddRectFilled(a, b, flags & CARD_BAD ? IM_COL32(214, 78, 58, flags & CARD_DROP ? 60 : 26)
+                                                                                      : IM_COL32(126, 196, 112, flags & CARD_DROP ? 60 : 26));
+        float dash = 6 * s;
+        for (float x = a.x; x < b.x; x += dash * 2) {
+            dl->AddLine(ImVec2(x, a.y), ImVec2(ImMin(x + dash, b.x), a.y), c);
+            dl->AddLine(ImVec2(x, b.y - 1), ImVec2(ImMin(x + dash, b.x), b.y - 1), c);
+        }
+        for (float y = a.y; y < b.y; y += dash * 2) {
+            dl->AddLine(ImVec2(a.x, y), ImVec2(a.x, ImMin(y + dash, b.y)), c);
+            dl->AddLine(ImVec2(b.x - 1, y), ImVec2(b.x - 1, ImMin(y + dash, b.y)), c);
+        }
+        ImVec2 m((a.x + b.x) * .5f, (a.y + b.y) * .5f - 8 * s);
+        dl->AddLine(ImVec2(m.x - 9 * s, m.y), ImVec2(m.x + 9 * s, m.y), c, 2 * s);
+        dl->AddLine(ImVec2(m.x, m.y - 9 * s), ImVec2(m.x, m.y + 9 * s), c, 2 * s);
+        if (empty_hint) {
+            ImFont *f = g_game_font_small ? g_game_font_small : ImGui::GetFont();
+            float fs = f->FontSize, tw = f->CalcTextSizeA(fs, FLT_MAX, 0, empty_hint).x;
+            dl->AddText(f, fs, ImVec2(floorf(m.x - tw * .5f), floorf(m.y + 14 * s)),
+                        flags & CARD_BAD ? DOC_RED : flags & CARD_OK ? DOC_GREEN : IM_COL32(120, 112, 98, 255), empty_hint);
+        }
+        return;
+    }
+    float pad = 3 * s, ih = (b.x - a.x - 2 * pad) * 0.5f;          // the pictures are 2:1
+    ImVec2 ia(a.x + pad, a.y + pad), ib(b.x - pad, a.y + pad + ih);
+    ID3D11ShaderResourceView *t = doc_icon(icon);
+    if (t) dl->AddImage((ImTextureID)t, ia, ib, ImVec2(0, 0), ImVec2(1, 1), flags & CARD_USED ? IM_COL32(255, 255, 255, 70) : IM_COL32_WHITE);
+    else dl->AddRectFilled(ia, ib, IM_COL32(32, 33, 34, 255));
+    ImFont *f = g_game_font ? g_game_font : ImGui::GetFont();
+    float fs = f->FontSize;
+    // the tier, as the game marks it: [ II ] in its gold
+    char tt[16];
+    snprintf(tt, sizeof tt, "[ %s ]", ROMAN_T[tier]);
+    ImVec2 tsz = f->CalcTextSizeA(fs, FLT_MAX, 0, tt);
+    if (tier > 0) {
+        dl->AddRectFilled(ImVec2(ia.x, ia.y), ImVec2(ia.x + tsz.x + 8 * s, ia.y + tsz.y + 2 * s), IM_COL32(0, 0, 0, 170));
+        dl->AddText(f, fs, ImVec2(ia.x + 4 * s, ia.y + 1 * s), flags & CARD_MOVED ? DOC_GOLD_HI : DOC_TIER, tt);
+    }
+    if (star) {                                                      // a doctrine star: right of the tier mark
+        ImVec2 c(ia.x + tsz.x + 8 * s + 11 * s, ia.y + (tsz.y + 2 * s) * .5f);
+        dl->AddCircleFilled(c, 10 * s, IM_COL32(0, 0, 0, 190));
+        doc_star_shape(dl, c, 8 * s, DOC_STAR);
+    }
+    // the name under the picture, cut at the card
+    ImVec4 clip(a.x + pad, ib.y, b.x - pad, b.y);
+    dl->AddText(f, fs, ImVec2(a.x + 5 * s, ib.y + 3 * s), flags & CARD_USED ? IM_COL32(120, 118, 110, 255) : VAN_TEXT, name, nullptr, 0, &clip);
+    if (price) {
+        ImFont *g = g_game_font_small ? g_game_font_small : f;
+        float ps = g->FontSize, pw = g->CalcTextSizeA(ps, FLT_MAX, 0, price).x;
+        dl->AddText(g, ps, ImVec2(b.x - pw - 5 * s, b.y - ps - 3 * s), tax ? DOC_ORANGE : IM_COL32(170, 166, 150, 255), price);
+    }
+    if (badge && !tax) {                                             // an infantry class
+        ImFont *g = g_game_font_small ? g_game_font_small : f;
+        dl->AddText(g, g->FontSize, ImVec2(a.x + 5 * s, b.y - g->FontSize - 3 * s), badge_col, badge);
+    }
+    if (tax) {                                                       // the rules' extra on the price
+        ImFont *g = g_game_font_small ? g_game_font_small : f;
+        char pt[16];
+        snprintf(pt, sizeof pt, "+%d%%", tax);
+        dl->AddText(g, g->FontSize, ImVec2(a.x + 5 * s, b.y - g->FontSize - 3 * s), DOC_ORANGE, pt);
+    }
+    if (flags & CARD_DIM) dl->AddRectFilled(a, ImVec2(b.x, b.y - (g_game_font_small ? g_game_font_small->FontSize : 12) - 7 * s), IM_COL32(8, 8, 8, 150));
+    if (flags & CARD_USED) {                                         // already in the design: a gold tick
+        ImVec2 c(b.x - 14 * s, a.y + 13 * s);
+        dl->AddCircleFilled(c, 9 * s, IM_COL32(20, 18, 14, 230));
+        dl->AddLine(ImVec2(c.x - 4 * s, c.y), ImVec2(c.x - 1 * s, c.y + 3 * s), DOC_GOLD_HI, 2 * s);
+        dl->AddLine(ImVec2(c.x - 1 * s, c.y + 3 * s), ImVec2(c.x + 5 * s, c.y - 4 * s), DOC_GOLD_HI, 2 * s);
+    }
+    ImU32 fc = flags & CARD_BAD ? DOC_RED : flags & CARD_OK ? DOC_GREEN : flags & (CARD_HOT | CARD_DROP) ? DOC_GOLD_HI : IM_COL32(58, 58, 56, 255);
+    dl->AddRect(a, b, fc, 0, 0, flags & (CARD_HOT | CARD_DROP | CARD_OK | CARD_BAD) ? 2 * s : 1);
+}
+
+static void unit_price(const DocUnit &u, char *out, size_t n) { snprintf(out, n, TR("%d ОД", "%d DP"), u.cost); }
+static void inf_price(const DocInf &f, char *out, size_t n) {
+    if (f.cd > 0) snprintf(out, n, TR("с %d:%02d", "from %d:%02d"), f.cd / 60, f.cd % 60);
+    else snprintf(out, n, "%s", TR("сразу", "at start"));
+}
+
+// a small tab-like toggle in the game's colours; true when clicked
+static bool doc_chip(const char *label, bool on, float s) {
+    ImGui::PushStyleColor(ImGuiCol_Button, on ? ImVec4(98 / 255.f, 74 / 255.f, 47 / 255.f, 1) : ImVec4(0, 0, 0, .55f));
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(120 / 255.f, 92 / 255.f, 58 / 255.f, 1));
+    ImGui::PushStyleColor(ImGuiCol_Text, on ? ImVec4(1, .9f, .75f, 1) : ImVec4(.75f, .74f, .7f, 1));
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(8 * s, 3 * s));
+    bool c = ImGui::SmallButton(label);
+    ImGui::PopStyleVar();
+    ImGui::PopStyleColor(3);
+    return c;
+}
+
+static bool doc_has_unit(const DocDesign &g, int part) {
+    for (int t = 0; t < 3; t++) for (int k = 0; k < 3; k++) if (g.unit[t][k] == part) return true;
+    return false;
+}
+static bool doc_has_inf(const DocDesign &g, int part) {
+    for (int k = 0; k < DOC_MAX_INF_SLOTS; k++) if (g.inf[k] == part) return true;
+    return false;
+}
+static void doc_remove_unit(DocDesign &g, int part) {
+    for (int t = 0; t < 3; t++) for (int k = 0; k < 3; k++) if (g.unit[t][k] == part) g.unit[t][k] = -1;
+}
+static void doc_remove_inf(DocDesign &g, int part) {
+    for (int k = 0; k < DOC_MAX_INF_SLOTS; k++) if (g.inf[k] == part) g.inf[k] = -1;
+}
+
+// what dropping dd onto unit cell (tier, slot) makes of the design: a part in (out of its old cell), or two cells swapped
+static void doc_place(DocDesign &n, const DocDrag &dd, int tier, int slot) {
+    if (dd.tier < 0) { doc_remove_unit(n, dd.part); n.unit[tier][slot] = dd.part; }
+    else { int was = n.unit[tier][slot]; n.unit[tier][slot] = n.unit[dd.tier][dd.slot]; n.unit[dd.tier][dd.slot] = was; }
+}
+// the roles of the template's cells (doctrine.c ROLES)
+static const char *ROLE_NAMES[DOC_ROLE_N][2] = {
+    {"лёгкая техника", "light vehicles"}, {"машина огневой поддержки", "fire-support vehicle"}, {"десант (251/17)", "drop (251/17)"},
+    {"танк", "tank"}, {"орудие близкой поддержки", "close-support gun"}, {"полевая артиллерия", "field artillery"},
+    {"реактивная артиллерия", "rocket artillery"}, {"ПТО / ПТ-САУ", "anti-tank"}, {"вызов (авиация, корректировщик)", "call-in (air, spotter)"},
+    {"поддержка", "support"}};
+static const char *ROLE_SHORT[DOC_ROLE_N][2] = {{"ЛЁГКАЯ", "LIGHT"}, {"ОГН. МАШИНА", "FIRE VEH."}, {"ДЕСАНТ", "DROP"}, {"ТАНК", "TANK"},
+                                               {"БЛИЖН. ПОДД.", "CLOSE SUP."}, {"АРТА", "ARTY"}, {"РЕАКТ. АРТА", "ROCKETS"}, {"ПТО", "AT"},
+                                               {"ВЫЗОВ", "CALL-IN"}, {"ПОДДЕРЖКА", "SUPPORT"}};
+static const char *role_name(int r) { return r >= 0 && r < DOC_ROLE_N ? TR(ROLE_NAMES[r][0], ROLE_NAMES[r][1]) : "?"; }
+// "ТАНК / ЛЁГКАЯ": what a cell of mask m takes
+static void roles_text(int m, char *out, size_t cap, bool shortn) {
+    out[0] = 0;
+    for (int r = 0; r < DOC_ROLE_N; r++)
+        if (m >> r & 1) {
+            size_t n = strlen(out);
+            snprintf(out + n, cap - n, "%s%s", n ? " / " : "", shortn ? TR(ROLE_SHORT[r][0], ROLE_SHORT[r][1]) : role_name(r));
+        }
+}
+static const char *tpl_name(int t) { return t >= 0 && t < DOC_TPL_N ? TR(DOC_TPL[t].name_ru, DOC_TPL[t].name_en) : "?"; }
+static void tiers_text(const DocUnit &u, char *out, size_t cap) {
+    out[0] = 0;
+    for (int t = 1; t <= 3; t++)
+        if (u.tiers >> t & 1) { size_t n = strlen(out); snprintf(out + n, cap - n, "%s%s", n ? TR(" и ", " and ") : "", ROMAN_T[t]); }
+}
+// a template's cells, as a little table (its tooltip)
+static void tpl_tooltip(int tp) {
+    ImGui::BeginTooltip();
+    ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(DOC_GOLD_HI), "%s", tpl_name(tp));
+    ImGui::TextUnformatted(TR(DOC_TPL[tp].what_ru, DOC_TPL[tp].what_en));
+    for (int t = 0; t < 3; t++) {
+        char row[200] = "";
+        for (int k = 0; k < 3; k++) {
+            char c[64];
+            roles_text(DOC_TPL[tp].cell[t][k], c, sizeof c, true);
+            size_t n = strlen(row);
+            snprintf(row + n, sizeof row - n, "%s[%s]", k ? "  " : "", c);
+        }
+        ImGui::Text(TR("Тир %-3s %s", "Tier %-3s %s"), ROMAN_T[t + 1], row);
+    }
+    ImGui::EndTooltip();
+}
+// a design moved to template tp: every unit stays in its tier when a cell there takes it, else it goes
+static void doc_use_template(DocDesign &g, int tp) {
+    int had[3][3];
+    memcpy(had, g.unit, sizeof had);
+    for (int t = 0; t < 3; t++) for (int k = 0; k < 3; k++) g.unit[t][k] = -1;
+    g.tpl = tp;
+    for (int t = 0; t < 3; t++)
+        for (int k = 0; k < 3; k++) {
+            int p = had[t][k];
+            if (p < 0) continue;
+            if (g.unit[t][k] < 0 && doc_cell_takes(tp, t + 1, k, p)) { g.unit[t][k] = p; continue; }
+            for (int j = 0; j < 3; j++) if (g.unit[t][j] < 0 && doc_cell_takes(tp, t + 1, j, p)) { g.unit[t][j] = p; break; }
+        }
+}
+
+// May the design g become n? Yes when n keeps the rules, or (an old design already out of them) breaks no new rule
+// and no more cells. 0 = yes, else the DOC_BAD_* that says why not.
+static int doc_viol(const DocScore &x) {
+    int n = 0;
+    for (int i = 0; i < 9; i++) n += x.cell_bad[i / 3][i % 3] != 0;
+    for (int k = 0; k < DOC_MAX_INF_SLOTS; k++) n += x.inf_bad[k] != 0;
+    return n;
+}
+static unsigned doc_allowed(const DocDesign &g, const DocDesign &n, int d) {
+    DocScore a, b;
+    doc_score(&g, d, &a);
+    doc_score(&n, d, &b);
+    if (!b.bad) return 0;
+    unsigned fresh = b.bad & ~a.bad;
+    if (!fresh && doc_viol(b) <= doc_viol(a)) return 0;
+    return fresh ? fresh : b.bad;
+}
+// why not, for the cell (t, k) the change put a unit in (or the first cell that breaks a rule)
+static void doc_why(unsigned bad, const DocDesign &n, int d, int t, int k, char *out, size_t cap) {
+    DocScore b;
+    doc_score(&n, d, &b);
+    if (t < 0 || !(b.cell_bad[t][k] & bad))
+        for (int i = 0; i < 9; i++) if (b.cell_bad[i / 3][i % 3] & bad) { t = i / 3; k = i % 3; break; }
+    int p = t >= 0 ? n.unit[t][k] : -1;
+    const DocUnit *u = p >= 0 ? &g_doc_units[p] : nullptr;
+    char rt[80];
+    if (bad & DOC_BAD_TIER && u) { tiers_text(*u, rt, sizeof rt); snprintf(out, cap, TR("«%s» — только в тире %s", "\"%s\": only in tier %s"), u->name, rt); }
+    else if (bad & DOC_BAD_ROLE && u) {
+        roles_text(DOC_TPL[n.tpl >= 0 && n.tpl < DOC_TPL_N ? n.tpl : 0].cell[t][k], rt, sizeof rt, false);
+        snprintf(out, cap, TR("Эта ячейка — под «%s», а «%s» — %s", "This cell takes %s; \"%s\" is %s"), rt, u->name, role_name(u->role));
+    }
+    else if (bad & DOC_BAD_STAR_TIER) snprintf(out, cap, TR("В тире %s уже есть звезда: одна звезда на тир", "Tier %s has a star already: one star per tier"), ROMAN_T[t + 1]);
+    else if (bad & DOC_BAD_STARS) snprintf(out, cap, "%s", TR("Уже две звезды. Один тир должен остаться без звезды — это окно слабости доктрины", "Two stars already. One tier stays without a star: the doctrine's weak window"));
+    else if (bad & DOC_BAD_PAIR && u && b.pair_with[t][k] >= 0) snprintf(out, cap, TR("«%s» и «%s» нельзя брать вместе", "\"%s\" and \"%s\" never go together"), u->name, g_doc_units[b.pair_with[t][k]].name);
+    else snprintf(out, cap, "%s", TR("Этот юнит уже есть в доктрине", "This unit is already in the doctrine"));
+}
+static const char *doc_why_short(unsigned bad) {
+    if (bad & DOC_BAD_TIER) return TR("не его тир", "not its tier");
+    if (bad & DOC_BAD_ROLE) return TR("не та роль", "other role");
+    if (bad & DOC_BAD_STAR_TIER) return TR("звезда уже в тире", "tier has a star");
+    if (bad & DOC_BAD_STARS) return TR("уже 2 звезды", "two stars already");
+    if (bad & DOC_BAD_PAIR) return TR("нельзя вместе", "banned pair");
+    if (bad & DOC_BAD_INF_TIER) return TR("не его тир", "not its tier");
+    if (bad & DOC_BAD_INF_MIX) return TR("не смешивать", "do not mix");
+    if (bad & DOC_BAD_INF_ELITE) return TR("уже 2 имбы", "two elite already");
+    if (bad & DOC_BAD_TWICE) return TR("уже есть", "already in");
+    return TR("нельзя", "no");
+}
+// ---- infantry: even (good squads) or elite (up to two elite + normal), its own tier, once
+static const char *INF_CLS_NAME[3][2] = {{"обычная", "normal"}, {"хорошая", "good"}, {"имба", "elite"}};
+static const ImU32 INF_CLS_COL[3] = {IM_COL32(140, 136, 126, 255), IM_COL32(214, 190, 112, 255), IM_COL32(222, 74, 58, 255)};
+static void doc_place_inf(DocDesign &n, const DocDrag &dd, int slot) {
+    if (dd.tier < 0) { doc_remove_inf(n, dd.part); n.inf[slot] = dd.part; }
+    else { int was = n.inf[slot]; n.inf[slot] = n.inf[dd.slot]; n.inf[dd.slot] = was; }
+}
+static void doc_why_inf(unsigned bad, const DocDesign &n, int d, int k, char *out, size_t cap) {
+    DocScore b;
+    doc_score(&n, d, &b);
+    if (k < 0 || !(b.inf_bad[k] & bad))
+        for (int i = 0; i < DOC_MAX_INF_SLOTS; i++) if (b.inf_bad[i] & bad) { k = i; break; }
+    int p = k >= 0 ? n.inf[k] : -1;
+    const DocInf *f = p >= 0 ? &g_doc_infs[p] : nullptr;
+    if (bad & DOC_BAD_INF_TIER && f) snprintf(out, cap, TR("«%s» — отряд тира %s, а ячейка — тира %s", "\"%s\" is a tier %s squad, the cell is tier %s"), f->name, ROMAN_T[f->tier], ROMAN_T[DOC_INF_TIER[k]]);
+    else if (bad & DOC_BAD_INF_MIX && f && f->cls == DOC_INF_ELITE) snprintf(out, cap, "%s", TR("В ростере есть хорошие отряды: имбовая пехота — только вместе с обычной", "The roster has good squads: elite squads go only with normal ones"));
+    else if (bad & DOC_BAD_INF_MIX) snprintf(out, cap, "%s", TR("В ростере есть имбовые отряды: к ним — только обычная пехота", "The roster has elite squads: only normal ones go with them"));
+    else if (bad & DOC_BAD_INF_ELITE) snprintf(out, cap, TR("Имбовых отрядов не больше %d", "At most %d elite squads"), DOC_INF_MAX_ELITE);
+    else snprintf(out, cap, "%s", TR("Такой отряд уже есть в ростере", "This squad is in the roster already"));
+}
+// a free infantry cell: 0 found, 1 the cells of its tier are taken, 2 the rules (why)
+static int doc_find_inf(const DocDesign &g, int d, int part, int *ok_, char *why, size_t cap) {
+    int any_free = 0, bk = -1;
+    unsigned first_bad = 0;
+    DocDesign first_n = g;
+    for (int k = 0; k < DOC_MAX_INF_SLOTS; k++) {
+        if (!doc_inf_takes(k, part) || g.inf[k] >= 0) continue;
+        any_free = 1;
+        DocDesign n = g;
+        DocDrag dd = {1, part, -1, -1};
+        doc_place_inf(n, dd, k);
+        unsigned bad = doc_allowed(g, n, d);
+        if (!bad) { *ok_ = k; return 0; }
+        if (!first_bad) { first_bad = bad; first_n = n; bk = k; }
+    }
+    if (!any_free) { if (why) snprintf(why, cap, TR("Ячейки пехоты тира %s заняты: перетащите на занятую, чтобы заменить", "The tier %s infantry cells are taken: drop it on one to replace"), ROMAN_T[g_doc_infs[part].tier]); return 1; }
+    if (why) doc_why_inf(first_bad, first_n, d, bk, why, cap);
+    return 2;
+}
+// the roster's kind, in words
+static void inf_mode_text(const DocScore &sc, char *out, size_t cap, ImU32 *col) {
+    if (sc.inf_elite) { snprintf(out, cap, TR("ЭЛИТНЫЙ РОСТЕР: имбовых %d/%d, к ним только обычная пехота", "ELITE ROSTER: elite %d/%d, only normal squads with them"), sc.inf_elite, DOC_INF_MAX_ELITE); *col = INF_CLS_COL[2]; }
+    else if (sc.inf_good) { snprintf(out, cap, "%s", TR("РОВНЫЙ РОСТЕР: хорошая пехота во всех тирах, без имбовой", "EVEN ROSTER: good squads in every tier, no elite")); *col = INF_CLS_COL[1]; }
+    else { snprintf(out, cap, "%s", TR("Ростер: возьмите хорошие отряды (ровный) или до 2 имбовых с обычными (элитный)", "Roster: take good squads (even) or up to 2 elite with normal ones (elite)")); *col = IM_COL32(150, 144, 130, 255); }
+}
+
+// a free cell for a part: one that takes it (its tier, its role); 0 found, 1 such cells are all taken,
+// 2 the rules (stars, pairs: why says which), 3 the template has no cell for it
+static int doc_find_cell(const DocDesign &g, int d, int part, int *ot, int *ok_, char *why, size_t cap) {
+    int any_cell = 0, any_free = 0, bt = -1, bk = -1;
+    unsigned first_bad = 0;
+    DocDesign first_n = g;
+    for (int t = 0; t < 3; t++)
+        for (int k = 0; k < 3; k++) {
+            if (!doc_cell_takes(g.tpl, t + 1, k, part)) continue;
+            any_cell = 1;
+            if (g.unit[t][k] >= 0) continue;
+            any_free = 1;
+            DocDesign n = g;
+            DocDrag dd = {0, part, -1, -1};
+            doc_place(n, dd, t, k);
+            unsigned bad = doc_allowed(g, n, d);
+            if (!bad) { *ot = t; *ok_ = k; return 0; }
+            if (!first_bad) { first_bad = bad; first_n = n; bt = t; bk = k; }
+        }
+    const DocUnit &u = g_doc_units[part];
+    char tt[40];
+    tiers_text(u, tt, sizeof tt);
+    if (!any_cell) {
+        if (why) snprintf(why, cap, TR("В шаблоне «%s» нет ячеек «%s» в тире %s", "Template \"%s\" has no %s cell in tier %s"), tpl_name(g.tpl), role_name(u.role), tt);
+        return 3;
+    }
+    if (!any_free) {
+        if (why) snprintf(why, cap, TR("Ячейки «%s» в тире %s заняты: перетащите на занятую, чтобы заменить", "The %s cells of tier %s are taken: drop it on one to replace"), role_name(u.role), tt);
+        return 1;
+    }
+    if (why) doc_why(first_bad, first_n, d, bt, bk, why, cap);
+    return 2;
+}
+
+static void doc_rules_text() {
+    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(DOC_GOLD_HI));
+    ImGui::TextUnformatted(TR("Правила конструктора", "The constructor's rules"));
+    ImGui::PopStyleColor();
+    doc_star_inline();
+    ImGui::TextUnformatted(TR("Звезда — главный юнит доктрины (самые сильные юниты игры)", "A star: a doctrine's centrepiece (the game's strongest units)"));
+    ImGui::BulletText("%s", TR("Одна звезда на тир", "One star per tier"));
+    ImGui::BulletText(TR("Не больше %d звёзд на доктрину: один тир всегда без звезды — окно слабости", "At most %d stars: one tier always without one, the weak window"), DOC_MAX_STARS);
+    ImGui::BulletText(TR("Две звезды: звезда из другой доктрины дороже на %d%% в ОД и перезарядке, в соседних тирах — на %d%%", "Two stars: a star from another doctrine costs +%d%% DP and cooldown, +%d%% in neighbouring tiers"), DOC_TAX_STAR, DOC_TAX_STAR_NEAR);
+    ImGui::BulletText("%s", TR("Шаблон (направление) задаёт, какая техника идёт в каждую ячейку: в шаблоне нет ячейки — нет и юнита", "The template (direction) says what goes in each cell: no cell, no unit"));
+    ImGui::BulletText("%s", TR("Юнит ставится только в свой тир (15cm NbW 41 — во II или III)", "A unit only in its own tier (15cm NbW 41: II or III)"));
+    ImGui::BulletText("%s", TR("Некоторые связки запрещены (подсказка юнита скажет, с кем)", "Some pairs are banned (a unit's tooltip says which)"));
+    ImGui::Spacing();
+    ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(DOC_GOLD_HI), "%s", TR("Пехота", "Infantry"));
+    ImGui::BulletText("%s", TR("Ровный ростер: хорошая пехота во всех тирах, без имбовой", "Even roster: good squads in every tier, no elite"));
+    ImGui::BulletText(TR("Элитный ростер: до %d имбовых отрядов, остальное — обычная пехота", "Elite roster: up to %d elite squads, the rest normal ones"), DOC_INF_MAX_ELITE);
+    ImGui::BulletText("%s", TR("Отряд — только в ячейку своего тира (I x2, II x3, III x3, IV x2), каждый отряд один раз", "A squad only in a cell of its tier (I x2, II x3, III x3, IV x2), each squad once"));
+    ImGui::TextDisabled("%s", TR("Свои звёзды доктрины — как в игре, без наценки. Доктрина вне правил не применяется.", "A doctrine's own stars cost as in the game. A doctrine out of the rules is not used."));
+}
+
+static void doc_tooltip_unit(const DocUnit &u, int tier, int part, const char *why, int price, int cool, int tax) {
+    ImGui::BeginTooltip();
+    if (u.star) doc_star_inline();
+    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(DOC_GOLD_HI));
+    ImGui::TextUnformatted(u.name);
+    ImGui::PopStyleColor();
+    ImGui::Text(TR("Из доктрины: %s, тир %s", "From: %s, tier %s"), doc_name(u.doctrine), ROMAN_T[u.tier]);
+    if (tax) ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(DOC_ORANGE), TR("Цена: %d ОД (в игре %d, +%d%%) · перезарядка %d:%02d", "Price: %d DP (game %d, +%d%%) · cooldown %d:%02d"), price, u.cost, tax, cool / 60, cool % 60);
+    else ImGui::Text(TR("Цена: %d ОД · перезарядка %d:%02d", "Price: %d DP · cooldown %d:%02d"), price, cool / 60, cool % 60);
+    if (tier != u.tier) ImGui::TextDisabled(TR("В тире %s перезарядка — как у тира", "In tier %s the cooldown is the tier's"), ROMAN_T[tier]);
+    ImGui::Separator();
+    if (u.star) {
+        ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(DOC_STAR), "%s", TR("Звезда доктрины", "A doctrine star"));
+        ImGui::TextDisabled("%s", TR("Одна на тир, две на доктрину", "One per tier, two per doctrine"));
+    }
+    {
+        char tt[40];
+        tiers_text(u, tt, sizeof tt);
+        ImGui::Text(TR("Роль: %s · тир %s", "Role: %s · tier %s"), role_name(u.role), tt);
+    }
+    char with[256] = "";
+    for (int i = 0; i < g_doc_nunits; i++)
+        if (i != part && doc_banned(part, i)) { size_t w = strlen(with); snprintf(with + w, sizeof with - w, "%s%s", w ? ", " : "", g_doc_units[i].name); }
+    if (with[0]) ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(DOC_ORANGE), TR("Нельзя вместе с: %s", "Never with: %s"), with);
+    if (why && why[0]) ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(DOC_RED), "%s", why);
+    ImGui::EndTooltip();
+}
+static int doc_tier_cool(const DocUnit &u, int tier) { return tier == u.tier ? u.cool : (tier == 1 ? 240 : tier == 2 ? 300 : 480); }
+static void doc_tooltip_inf(const DocInf &f, const char *why = nullptr) {
+    ImGui::BeginTooltip();
+    if (f.cls == DOC_INF_ELITE) doc_star_inline(INF_CLS_COL[2]);
+    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(DOC_GOLD_HI));
+    ImGui::TextUnformatted(f.name);
+    ImGui::PopStyleColor();
+    ImGui::Text(TR("Из доктрины: %s, тир %s", "From: %s, tier %s"), doc_name(f.doctrine), ROMAN_T[f.tier]);
+    if (f.nlines > 1) ImGui::TextDisabled(TR("%d варианта, игра чередует их", "%d variants the game rotates"), f.nlines);
+    char p[32];
+    inf_price(f, p, sizeof p);
+    ImGui::Text(TR("Доступен: %s · цена в ЛС — как в игре", "Available: %s · MP price as in the game"), p);
+    ImGui::Separator();
+    ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(INF_CLS_COL[f.cls]), TR("Пехота: %s", "Infantry: %s"), TR(INF_CLS_NAME[f.cls][0], INF_CLS_NAME[f.cls][1]));
+    if (f.cls == DOC_INF_ELITE) ImGui::TextDisabled(TR("Не больше %d в ростере, и только вместе с обычной пехотой", "At most %d per roster, only with normal squads"), DOC_INF_MAX_ELITE);
+    else if (f.cls == DOC_INF_GOOD) ImGui::TextDisabled("%s", TR("Для ровного ростера: не вместе с имбовой пехотой", "For an even roster: not with elite squads"));
+    else ImGui::TextDisabled("%s", TR("Подходит в любой ростер", "Fits any roster"));
+    if (why && why[0]) ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(DOC_RED), "%s", why);
+    ImGui::EndTooltip();
+}
+
+static void doc_window() {
+    static int cur = 2, tab = 0, src = -1, tier_f = 0;
+    static DocDesign g;
+    static long seen_rev = -1;
+    static int seen_cur = -1;
+    static char note[200];
+    static double note_until;
+    float s = ImGui::GetFontSize() / 18.f;
+    if (seen_cur != cur || seen_rev != g_doc_rev) { doc_get(cur, &g); seen_cur = cur; seen_rev = g_doc_rev; }
+    bool changed = false;
+
+    ImGuiIO &io = ImGui::GetIO();
+    ImVec2 size(1260 * s, 915 * s);
+    if (size.x > io.DisplaySize.x - 40) size.x = io.DisplaySize.x - 40;
+    if (size.y > io.DisplaySize.y - 40) size.y = io.DisplaySize.y - 40;
+    ImGui::SetNextWindowSize(size, ImGuiCond_Always);
+    ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * .5f, io.DisplaySize.y * .5f), ImGuiCond_Appearing, ImVec2(.5f, .5f));
+    ImGui::SetNextWindowBgAlpha(.97f);
+    bool open = true;
+    ImGui::PushFont(ui_title_font());
+    int army = DOC_ARMY[cur];
+    char title[128];
+    snprintf(title, sizeof title, TR("КОНСТРУКТОР ДОКТРИН — %s, КОНЕЦ ВОЙНЫ###goh_doctrine", "DOCTRINE CONSTRUCTOR — %s, LATE WAR###goh_doctrine"), TR(ARMY_NAMES[army][0], ARMY_NAMES[army][1]));
+    bool vis = ImGui::Begin(title,
+                            &open, ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoResize);
+    ImGui::PopFont();
+    if (!vis) { ImGui::End(); g_doc_win = open; return; }
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+
+    // ---- the army, then which of its doctrines is rebuilt (tabs)
+    ImGui::PushFont(ui_button_font());
+    for (int a = 0; a < DOC_ARMY_N; a++) {
+        if (a) ImGui::SameLine(0, 4 * s);
+        ImGui::PushStyleColor(ImGuiCol_Button, a == army ? ImVec4(70 / 255.f, 44 / 255.f, 30 / 255.f, 1) : ImVec4(0, 0, 0, .6f));
+        ImGui::PushStyleColor(ImGuiCol_Text, a == army ? ImVec4(1, .92f, .78f, 1) : ImVec4(.7f, .69f, .65f, 1));
+        char al[64];
+        snprintf(al, sizeof al, "%s###army%d", TR(ARMY_NAMES[a][0], ARMY_NAMES[a][1]), a);
+        if (ImGui::Button(al, ImVec2(0, 34 * s)) && a != army) {
+            for (int d = 0; d < DOCTRINE_N; d++) if (DOC_ARMY[d] == a) { cur = d; break; }
+            army = a;
+            src = -1;
+        }
+        ImGui::PopStyleColor(2);
+    }
+    ImGui::SameLine(0, 18 * s);
+    bool first_tab = true;
+    for (int d = 0; d < DOCTRINE_N; d++) {
+        if (DOC_ARMY[d] != army) continue;
+        DocDesign other;
+        doc_get(d, &other);
+        char label[96];
+        DocScore osc;
+        doc_score(&other, d, &osc);
+        snprintf(label, sizeof label, "%s%s###doctab%d", doc_name(d), other.on ? (osc.bad ? "  !" : "  *") : "", d);
+        if (!first_tab) ImGui::SameLine(0, 4 * s);
+        first_tab = false;
+        ImGui::PushStyleColor(ImGuiCol_Button, d == cur ? ImVec4(98 / 255.f, 74 / 255.f, 47 / 255.f, 1) : ImVec4(0, 0, 0, .6f));
+        ImGui::PushStyleColor(ImGuiCol_Text, d == cur ? ImVec4(1, .92f, .78f, 1) : ImVec4(.78f, .77f, .73f, 1));
+        if (ImGui::Button(label, ImVec2(0, 34 * s))) cur = d;
+        ImGui::PopStyleColor(2);
+        if (d == cur) {
+            ImVec2 r0 = ImGui::GetItemRectMin(), r1 = ImGui::GetItemRectMax();
+            dl->AddRectFilled(ImVec2(r0.x, r1.y - 3 * s), r1, DOC_GOLD_HI);
+        }
+    }
+    ImGui::PopFont();
+    if (seen_cur != cur) { doc_get(cur, &g); seen_cur = cur; }
+
+    // ---- this doctrine: custom or the game's, and the shortcuts
+    ImGui::Dummy(ImVec2(0, 4 * s));
+    bool on = g.on != 0;
+    char onl[160];
+    snprintf(onl, sizeof onl, TR("Своя доктрина вместо «%s»", "My own doctrine instead of \"%s\""), doc_name(cur));
+    if (ImGui::Checkbox(onl, &on)) { g.on = on; changed = true; }
+    ImGui::SameLine(0, 24 * s);
+    if (ImGui::Button(TR("Очистить", "Clear"))) {
+        for (int t = 0; t < 3; t++) for (int k = 0; k < 3; k++) g.unit[t][k] = -1;
+        for (int k = 0; k < DOC_MAX_INF_SLOTS; k++) g.inf[k] = -1;
+        for (int k = 0; k < DOC_MAX_DISC; k++) g.disc[k] = -1;
+        changed = true;
+    }
+    ImGui::SameLine(0, 24 * s);
+    DocScore sc_now;
+    doc_score(&g, cur, &sc_now);
+    if (!g_balance_on) ImGui::TextColored(ImColor(209, 120, 54), "%s", TR("Включите «Компетитив» в окне баланса — иначе доктрина не применится",
+                                                                         "Turn \"Competitive\" on in the balance window, or the doctrine is not used"));
+    else if (!g.on) ImGui::TextDisabled("%s", TR("Сейчас в игре — доктрина как у разработчиков", "In the game now: the developers' doctrine"));
+    else if (sc_now.bad) ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(DOC_RED), "%s", TR("Доктрина вне правил — в игре будет обычная (наведите на красную ячейку)", "Out of the rules: the game's doctrine is used (hover the red cell)"));
+    else ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(DOC_GOLD_HI), "%s", TR("Применится к следующему матчу или реплею", "Counts for the next match or replay"));
+    // the template: what kind of unit each cell takes
+    ImGui::PushFont(ui_button_font());
+    ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(DOC_GOLD_HI), "%s", TR("НАПРАВЛЕНИЕ", "DIRECTION"));
+    ImGui::PopFont();
+    for (int tp = 0; tp < DOC_TPL_N; tp++) {
+        ImGui::SameLine(0, tp ? 4 * s : 12 * s);
+        ImGui::PushID(900 + tp);
+        ImGui::PushStyleColor(ImGuiCol_Button, tp == g.tpl ? ImVec4(98 / 255.f, 74 / 255.f, 47 / 255.f, 1) : ImVec4(0, 0, 0, .6f));
+        ImGui::PushStyleColor(ImGuiCol_Text, tp == g.tpl ? ImVec4(1, .92f, .78f, 1) : ImVec4(.78f, .77f, .73f, 1));
+        if (ImGui::Button(tpl_name(tp), ImVec2(0, 28 * s)) && tp != g.tpl) {
+            int before = 0, after = 0;
+            for (int i = 0; i < 9; i++) before += g.unit[i / 3][i % 3] >= 0;
+            doc_use_template(g, tp);
+            for (int i = 0; i < 9; i++) after += g.unit[i / 3][i % 3] >= 0;
+            if (after < before) { snprintf(note, sizeof note, TR("Шаблон «%s»: убрано юнитов без своей ячейки: %d", "Template \"%s\": %d units without a cell taken out"), tpl_name(tp), before - after); note_until = ImGui::GetTime() + 4; }
+            changed = true;
+        }
+        ImGui::PopStyleColor(2);
+        if (tp == g.tpl) { ImVec2 r0 = ImGui::GetItemRectMin(), r1 = ImGui::GetItemRectMax(); dl->AddRectFilled(ImVec2(r0.x, r1.y - 3 * s), r1, DOC_GOLD_HI); }
+        if (ImGui::IsItemHovered()) tpl_tooltip(tp);
+        ImGui::PopID();
+    }
+    ImGui::SameLine(0, 14 * s);
+    ImGui::TextDisabled("%s", TR(DOC_TPL[g.tpl].what_ru, DOC_TPL[g.tpl].what_en));
+    // the MP purchases this doctrine has cheaper
+    ImGui::PushFont(ui_button_font());
+    ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(DOC_GOLD_HI), "%s", TR("СКИДКИ ЗА ЛС", "MP DISCOUNTS"));
+    ImGui::PopFont();
+    for (int k = 0; k < DOC_MAX_DISC; k++) {
+        ImGui::SameLine(0, k ? 4 * s : 12 * s);
+        ImGui::PushID(950 + k);
+        int m = g.disc[k];
+        char l[128];
+        if (m >= 0 && m < g_doc_nmps) {
+            snprintf(l, sizeof l, TR("%s  -%d%%  x", "%s  -%d%%  x"), g_doc_mps[m].name, g_doc_mps[m].pct);
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(42 / 255.f, 70 / 255.f, 38 / 255.f, 1));
+            if (ImGui::Button(l, ImVec2(0, 26 * s))) { g.disc[k] = -1; changed = true; }
+            ImGui::PopStyleColor();
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip(TR("%s: %d -> %d ЛС в этой доктрине. Клик — убрать скидку", "%s: %d -> %d MP in this doctrine. Click to remove"), g_doc_mps[m].name, g_doc_mps[m].cost, doc_mp_price(m));
+        } else {
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0, 0, 0, .5f));
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(.6f, .58f, .54f, 1));
+            if (ImGui::Button(TR("+ свободно", "+ free"), ImVec2(0, 26 * s))) tab = 2;
+            ImGui::PopStyleColor(2);
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", TR("Выбрать покупку со скидкой (вкладка «Скидки за ЛС» слева)", "Pick a discounted purchase (the \"MP discounts\" tab on the left)"));
+        }
+        ImGui::PopID();
+    }
+    ImGui::SameLine(0, 14 * s);
+    ImGui::TextDisabled("%s", TR("до 3: пушки, стационарные орудия, ханомаги, броневики · 10-15%", "up to 3: guns, emplacements, halftracks, armoured cars · 10-15%"));
+    ImGui::Separator();
+
+    float left_w = 560 * s, gap = 16 * s;
+    ImVec2 body0 = ImGui::GetCursorScreenPos();
+    float body_h = ImGui::GetContentRegionAvail().y - 34 * s;
+    DocDrag *payload_now = nullptr;
+    if (const ImGuiPayload *pl = ImGui::GetDragDropPayload()) if (pl->IsDataType("GOH_DOC")) payload_now = (DocDrag *)pl->Data;
+
+    // ================= left: the parts
+    ImGui::BeginChild("##parts", ImVec2(left_w, body_h), false, ImGuiWindowFlags_NoScrollbar);
+    ImGui::PushFont(ui_button_font());
+    if (doc_chip(TR("ДОКТРИННЫЕ ЮНИТЫ", "DOCTRINE UNITS"), tab == 0, s)) tab = 0;
+    ImGui::SameLine();
+    if (doc_chip(TR("ПЕХОТА ЗА ЛС", "INFANTRY (MP)"), tab == 1, s)) tab = 1;
+    ImGui::SameLine();
+    if (doc_chip(TR("СКИДКИ ЗА ЛС", "MP DISCOUNTS"), tab == 2, s)) tab = 2;
+    ImGui::PopFont();
+    static int role_f = -1;
+    static bool fit_only = true;
+    if (tab == 0) {
+        if (doc_chip(TR("Все роли", "All roles"), role_f < 0, s)) role_f = -1;
+        ImGui::SameLine(0, 10 * s);
+        if (doc_chip(TR("Только для шаблона", "Fits the template"), fit_only, s)) fit_only = !fit_only;
+        float x_end = ImGui::GetWindowPos().x + ImGui::GetWindowContentRegionMax().x;
+        for (int r = 0; r < DOC_ROLE_N; r++) {
+            const char *l = TR(ROLE_SHORT[r][0], ROLE_SHORT[r][1]);
+            float w = ImGui::CalcTextSize(l).x + 16 * s;
+            if (r) {
+                ImGui::SameLine(0, 3 * s);
+                if (ImGui::GetCursorScreenPos().x + w > x_end) ImGui::NewLine();
+            }
+            if (doc_chip(l, role_f == r, s)) role_f = role_f == r ? -1 : r;
+        }
+    } else if (tab == 1) {
+        if (doc_chip(TR("Все", "All"), src < 0, s)) src = -1;
+        for (int d = 0; d < DOCTRINE_N; d++) if (DOC_ARMY[d] == army) { ImGui::SameLine(0, 3 * s); if (doc_chip(doc_name(d), src == d, s)) src = d; }
+    }
+    if (tab != 2) {
+        if (doc_chip(TR("Любой тир", "Any tier"), tier_f == 0, s)) tier_f = 0;
+        for (int t = 1; t <= (tab ? 4 : 3); t++) {
+            char l[16];
+            snprintf(l, sizeof l, TR("Тир %s", "Tier %s"), ROMAN_T[t]);
+            ImGui::SameLine(0, 3 * s);
+            if (doc_chip(l, tier_f == t, s)) tier_f = t;
+        }
+    } else {
+        if (g_game_font_small) ImGui::PushFont(g_game_font_small);
+        ImGui::TextWrapped("%s", TR("Выберите до 3 покупок за ЛС: в этой доктрине они дешевле на 10-15%, в остальных — как в игре. Только пушки, стационарные орудия, ханомаги и броневики, без танков.",
+                                    "Pick up to 3 MP purchases: 10-15% cheaper in this doctrine, as in the game in the others. Only guns, emplacements, halftracks and armoured cars, no tanks."));
+        if (g_game_font_small) ImGui::PopFont();
+    }
+    if (tab == 0 && tier_f == 4) tier_f = 0;
+    if (tab == 0) {             // the rules, in one glance
+        if (g_game_font_small) ImGui::PushFont(g_game_font_small);
+        doc_star_inline();
+        ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(DOC_STAR), "%s", TR("звезда: одна на тир, две на доктрину", "star: one per tier, two per doctrine"));
+        ImGui::SameLine(0, 12 * s);
+        ImGui::TextDisabled("%s", TR("(?) все правила", "(?) all rules"));
+        if (ImGui::IsItemHovered()) { ImGui::BeginTooltip(); doc_rules_text(); ImGui::EndTooltip(); }
+        ImGui::TextDisabled(TR("Юнит — только в свой тир и в ячейку своей роли · звезда из другой доктрины при двух: +%d%%, подряд +%d%%", "A unit: own tier, a cell of its role · a star from another doctrine with two: +%d%%, adjacent +%d%%"),
+                            DOC_TAX_STAR, DOC_TAX_STAR_NEAR);
+        if (g_game_font_small) ImGui::PopFont();
+    }
+    ImGui::Dummy(ImVec2(0, 2 * s));
+    ImGui::BeginChild("##partlist", ImVec2(0, 0), false);
+    {
+        float cw = 172 * s, ch = cw * .5f + 34 * s, cg = 8 * s;
+        int per = ImMax(1, (int)((ImGui::GetContentRegionAvail().x + cg) / (cw + cg)));
+        ImDrawList *pl = ImGui::GetWindowDrawList();
+        int n = tab == 2 ? 0 : tab ? g_doc_ninfs : g_doc_nunits, col = 0;
+        // the MP purchases: a click takes the discount or gives it back
+        for (int i = 0; tab == 2 && i < g_doc_nmps; i++) {
+            const DocMp &m = g_doc_mps[i];
+            if (m.army != army) continue;
+            if (col) ImGui::SameLine(0, cg);
+            ImGui::PushID(500 + i);
+            ImVec2 a = ImGui::GetCursorScreenPos(), b(a.x + cw, a.y + ch);
+            bool click = ImGui::InvisibleButton("##mp", ImVec2(cw, ch));
+            bool hot = ImGui::IsItemHovered();
+            int on = -1, free_k = -1;
+            for (int k = 0; k < DOC_MAX_DISC; k++) { if (g.disc[k] == i) on = k; if (g.disc[k] < 0 && free_k < 0) free_k = k; }
+            char price[32], badge[16];
+            snprintf(price, sizeof price, TR("%d ЛС", "%d MP"), on >= 0 ? doc_mp_price(i) : m.cost);
+            snprintf(badge, sizeof badge, "-%d%%", m.pct);
+            doc_card(pl, a, b, s, m.icon, 0, m.name, price, (hot ? CARD_HOT : 0) | (on >= 0 ? CARD_USED | CARD_OK : 0) | (on < 0 && free_k < 0 ? CARD_DIM : 0),
+                     nullptr, 0, 0, badge, on >= 0 ? DOC_GREEN : IM_COL32(150, 176, 128, 255));
+            if (hot) {
+                ImGui::BeginTooltip();
+                ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(DOC_GOLD_HI), "%s", m.name);
+                ImGui::Text(TR("В игре: %d ЛС (+ экипаж) · со скидкой: %d ЛС (-%d%%)", "In the game: %d MP (+ crew) · discounted: %d MP (-%d%%)"), m.cost, doc_mp_price(i), m.pct);
+                ImGui::TextDisabled("%s", TR("Скидка только в этой доктрине; в остальных цена как в игре", "Only in this doctrine; the others pay as in the game"));
+                if (on < 0 && free_k < 0) ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(DOC_RED), "%s", TR("Уже 3 скидки: уберите одну", "Three discounts already: remove one"));
+                ImGui::EndTooltip();
+            }
+            if (click) {
+                if (on >= 0) { g.disc[on] = -1; changed = true; }
+                else if (free_k >= 0) { g.disc[free_k] = i; changed = true; }
+                else { snprintf(note, sizeof note, "%s", TR("Уже 3 скидки: уберите одну (клик по ней сверху)", "Three discounts already: remove one (click it above)")); note_until = ImGui::GetTime() + 4; }
+            }
+            ImGui::PopID();
+            col = (col + 1) % per;
+        }
+        for (int i = 0; i < n; i++) {
+            int dsrc = tab ? g_doc_infs[i].doctrine : g_doc_units[i].doctrine, tr = tab ? g_doc_infs[i].tier : g_doc_units[i].tier;
+            if (DOC_ARMY[dsrc] != army) continue;
+            if (tab == 1 && src >= 0 && dsrc != src) continue;
+            if (tier_f && (tab ? tr != tier_f : !(g_doc_units[i].tiers >> tier_f & 1))) continue;
+            if (tab == 0 && role_f >= 0 && g_doc_units[i].role != role_f) continue;
+            if (tab == 0 && fit_only) {
+                bool any = false;
+                for (int c = 0; c < 9 && !any; c++) any = doc_cell_takes(g.tpl, c / 3 + 1, c % 3, i);
+                if (!any) continue;
+            }
+            if (col) ImGui::SameLine(0, cg);
+            ImGui::PushID(i);
+            ImVec2 a = ImGui::GetCursorScreenPos(), b(a.x + cw, a.y + ch);
+            bool click = ImGui::InvisibleButton("##card", ImVec2(cw, ch));
+            bool hot = ImGui::IsItemHovered();
+            bool used = tab ? doc_has_inf(g, i) : doc_has_unit(g, i);
+            char price[32], why[200] = "";
+            int star = 0, ft = 0, fk = 0, found = 0;
+            const char *badge = nullptr;
+            ImU32 bcol = 0;
+            if (!tab) {
+                star = g_doc_units[i].star;
+                if (!used) found = doc_find_cell(g, cur, i, &ft, &fk, why, sizeof why);
+            } else {
+                const DocInf &f = g_doc_infs[i];
+                star = f.cls == DOC_INF_ELITE;
+                badge = TR(INF_CLS_NAME[f.cls][0], INF_CLS_NAME[f.cls][1]);
+                bcol = INF_CLS_COL[f.cls];
+                if (!used) found = doc_find_inf(g, cur, i, &fk, why, sizeof why);
+            }
+            if (tab) inf_price(g_doc_infs[i], price, sizeof price); else unit_price(g_doc_units[i], price, sizeof price);
+            doc_card(pl, a, b, s, tab ? g_doc_infs[i].icon : g_doc_units[i].icon, tr, tab ? g_doc_infs[i].name : g_doc_units[i].name, price,
+                     (hot ? CARD_HOT : 0) | (used ? CARD_USED : 0) | (found >= 2 ? CARD_DIM : 0), nullptr, star, 0, badge, bcol);
+            if (hot && !payload_now) {
+                if (tab) doc_tooltip_inf(g_doc_infs[i], found >= 2 ? why : nullptr);
+                else doc_tooltip_unit(g_doc_units[i], g_doc_units[i].tier, i, found >= 2 ? why : nullptr, g_doc_units[i].cost, g_doc_units[i].cool, 0);
+            }
+            if (ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceNoPreviewTooltip)) {
+                DocDrag dd = {tab, i, -1, -1};
+                ImGui::SetDragDropPayload("GOH_DOC", &dd, sizeof dd);
+                ImGui::EndDragDropSource();
+            }
+            if (click) {                    // a click: in (the first free cell of its tier, else any), or out if it is in
+                if (tab == 0) {
+                    if (used) { doc_remove_unit(g, i); changed = true; }
+                    else if (!found) { g.unit[ft][fk] = i; changed = true; }
+                    else { snprintf(note, sizeof note, "%s", why); note_until = ImGui::GetTime() + 4; }
+                } else {
+                    if (used) { doc_remove_inf(g, i); changed = true; }
+                    else if (!found) { g.inf[fk] = i; changed = true; }
+                    else { snprintf(note, sizeof note, "%s", why); note_until = ImGui::GetTime() + 4; }
+                }
+            }
+            ImGui::PopID();
+            col = (col + 1) % per;
+        }
+        // a cell dropped back over the parts: out of the design
+        if (payload_now && payload_now->tier >= 0) {
+            ImGuiWindow *w = ImGui::GetCurrentWindow();
+            if (ImGui::BeginDragDropTargetCustom(w->InnerRect, ImGui::GetID("##partsdrop"))) {
+                if (const ImGuiPayload *pl2 = ImGui::AcceptDragDropPayload("GOH_DOC")) {
+                    DocDrag dd = *(DocDrag *)pl2->Data;
+                    if (dd.kind == 0) g.unit[dd.tier][dd.slot] = -1; else g.inf[dd.slot] = -1;
+                    changed = true;
+                }
+                ImGui::EndDragDropTarget();
+            }
+        }
+    }
+    ImGui::EndChild();
+    ImGui::EndChild();
+
+    // ================= right: the design
+    ImGui::SetCursorScreenPos(ImVec2(body0.x + left_w + gap, body0.y));
+    ImGui::BeginChild("##design", ImVec2(0, body_h), false, ImGuiWindowFlags_NoScrollbar);
+    ImDrawList *rl = ImGui::GetWindowDrawList();
+    float avail = ImGui::GetContentRegionAvail().x;
+    static DocScore hover_sc;            // the design if the dragged card were dropped where the mouse is (last frame)
+    static bool hover_on;
+    static char hover_why[200];
+    bool hover_now = false;
+    ImGui::PushFont(ui_button_font());
+    ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(DOC_GOLD_HI), "%s", TR("ДОКТРИННЫЕ ЮНИТЫ", "DOCTRINE UNITS"));
+    ImVec2 h0 = ImGui::GetItemRectMin(), h1 = ImGui::GetItemRectMax();
+    ImGui::PopFont();
+    {
+        float right = h0.x + avail, bh = h1.y - h0.y, sw = 190 * s;
+        int st = hover_on ? hover_sc.stars : sc_now.stars;
+        ImVec2 sa(right - sw, h0.y);
+        // two star places: filled when taken, red when one too many
+        for (int i = 0; i < DOC_MAX_STARS + (st > DOC_MAX_STARS); i++) {
+            ImVec2 c(sa.x + 10 * s + i * 22 * s, h0.y + bh * .5f);
+            if (i < st) doc_star_shape(rl, c, 9 * s, i >= DOC_MAX_STARS ? DOC_RED : hover_on && i >= sc_now.stars ? DOC_GREEN : DOC_STAR);
+            else doc_star_shape(rl, c, 9 * s, IM_COL32(110, 98, 80, 255), false);
+        }
+        char sl[64];
+        snprintf(sl, sizeof sl, TR("ЗВЁЗДЫ %d / %d", "STARS %d / %d"), st, DOC_MAX_STARS);
+        ImFont *f = g_game_font_small ? g_game_font_small : ImGui::GetFont();
+        rl->AddText(f, f->FontSize, ImVec2(sa.x + 10 * s + 3 * 22 * s, h0.y + (bh - f->FontSize) * .5f), st > DOC_MAX_STARS ? DOC_RED : DOC_GOLD_HI, sl);
+        // the weak window: the tiers without a star
+        const DocScore &w = hover_on ? hover_sc : sc_now;
+        char ww[64] = "";
+        for (int t = 0; t < 3; t++) if (!w.star_tier[t]) { size_t n = strlen(ww); snprintf(ww + n, sizeof ww - n, "%s%s", n ? ", " : "", ROMAN_T[t + 1]); }
+        char wl[96];
+        if (ww[0]) snprintf(wl, sizeof wl, TR("Окно слабости: тир %s", "Weak window: tier %s"), ww);
+        else snprintf(wl, sizeof wl, "%s", TR("Нет окна слабости!", "No weak window!"));
+        float wlw = f->CalcTextSizeA(f->FontSize, FLT_MAX, 0, wl).x;
+        rl->AddText(f, f->FontSize, ImVec2(sa.x - 16 * s - wlw, h0.y + (bh - f->FontSize) * .5f), ww[0] ? IM_COL32(150, 144, 130, 255) : DOC_RED, wl);
+        if (ImGui::IsMouseHoveringRect(ImVec2(sa.x - 16 * s - wlw, h0.y), ImVec2(right, h0.y + bh)) && !payload_now) { ImGui::BeginTooltip(); doc_rules_text(); ImGui::EndTooltip(); }
+    }
+    float lab = 54 * s, cw = (avail - lab - 2 * 8 * s) / 3, ch = cw * .5f + 34 * s;
+    auto drop_into = [&](int kind, int tier, int slot) {
+        if (!ImGui::BeginDragDropTarget()) return;
+        if (const ImGuiPayload *pl = ImGui::AcceptDragDropPayload("GOH_DOC")) {
+            DocDrag dd = *(DocDrag *)pl->Data;
+            if (dd.kind == kind) {
+                if (kind == 0) {
+                    DocDesign n = g;
+                    doc_place(n, dd, tier, slot);
+                    unsigned bad = doc_allowed(g, n, cur);
+                    if (!bad) g = n;
+                    else { doc_why(bad, n, cur, tier, slot, note, sizeof note); note_until = ImGui::GetTime() + 4; }
+                } else {
+                    DocDesign n = g;
+                    doc_place_inf(n, dd, slot);
+                    unsigned bad = doc_allowed(g, n, cur);
+                    if (!bad) g = n;
+                    else { doc_why_inf(bad, n, cur, slot, note, sizeof note); note_until = ImGui::GetTime() + 4; }
+                }
+                changed = true;
+            }
+        }
+        ImGui::EndDragDropTarget();
+    };
+    for (int t = 0; t < 3; t++) {
+        ImVec2 r = ImGui::GetCursorScreenPos();
+        ImFont *tf = ui_title_font();
+        char rt[8];
+        snprintf(rt, sizeof rt, "%s", ROMAN_T[t + 1]);
+        float tw = tf->CalcTextSizeA(tf->FontSize * 1.6f, FLT_MAX, 0, rt).x;
+        rl->AddText(tf, tf->FontSize * 1.6f, ImVec2(r.x + (lab - tw) * .5f, r.y + ch * .5f - tf->FontSize * .8f), DOC_TIER, rt);
+        const char *tl = TR("тир", "tier");
+        float lw = ImGui::CalcTextSize(tl).x;
+        rl->AddText(ImVec2(r.x + (lab - lw) * .5f, r.y + ch * .5f + tf->FontSize * .8f), IM_COL32(140, 134, 120, 255), tl);
+        {
+            float sy = r.y + ch * .5f + tf->FontSize * .8f + ImGui::GetFontSize() + 12 * s;
+            if (sc_now.star_tier[t]) {
+                doc_star_shape(rl, ImVec2(r.x + lab * .5f, sy), 9 * s, sc_now.star_tier[t] > 1 ? DOC_RED : DOC_STAR);
+                if (t < 2 && sc_now.star_tier[t + 1]) {      // two stars in a row: a bracket down to the next tier
+                    rl->AddLine(ImVec2(r.x + lab * .5f, sy + 11 * s), ImVec2(r.x + lab * .5f, sy + ch + 8 * s - 11 * s), DOC_ORANGE, 2 * s);
+                }
+            } else {
+                const char *ns = TR("без звезды", "no star");
+                ImFont *f = g_game_font_small ? g_game_font_small : ImGui::GetFont();
+                float nw = f->CalcTextSizeA(f->FontSize, FLT_MAX, 0, ns).x;
+                rl->AddText(f, f->FontSize, ImVec2(r.x + (lab - nw) * .5f, sy - f->FontSize * .5f), IM_COL32(120, 114, 100, 255), ns);
+            }
+        }
+        for (int k = 0; k < 3; k++) {
+            ImGui::SetCursorScreenPos(ImVec2(r.x + lab + k * (cw + 8 * s), r.y));
+            ImGui::PushID(t * 3 + k);
+            ImVec2 a = ImGui::GetCursorScreenPos(), b(a.x + cw, a.y + ch);
+            ImGui::InvisibleButton("##cell", ImVec2(cw, ch));
+            bool hot = ImGui::IsItemHovered();
+            int part = g.unit[t][k];
+            bool drop = payload_now && payload_now->kind == 0 && ImGui::IsMouseHoveringRect(a, b);
+            // while a unit is dragged: would it fit here? (empty cells always show it, a taken one when under the mouse)
+            int fit = 0, delta = 0, dtax = 0;
+            unsigned bad = 0;
+            if (payload_now && payload_now->kind == 0 && !(payload_now->tier == t && payload_now->slot == k)) {
+                DocDesign n = g;
+                doc_place(n, *payload_now, t, k);
+                bad = doc_allowed(g, n, cur);
+                DocScore ns;
+                doc_score(&n, cur, &ns);
+                delta = ns.cost[t][k];
+                dtax = ns.tax[t][k];
+                if (part < 0 || drop) fit = !bad ? CARD_OK : drop || (bad & ~(unsigned)(DOC_BAD_TIER | DOC_BAD_ROLE)) ? CARD_BAD : 0;
+                if (drop) { hover_now = true; hover_sc = ns; if (bad) doc_why(bad, n, cur, t, k, hover_why, sizeof hover_why); else hover_why[0] = 0; }
+            }
+            if (part >= 0) {
+                const DocUnit &u = g_doc_units[part];
+                char price[32];
+                snprintf(price, sizeof price, TR("%d ОД", "%d DP"), sc_now.cost[t][k]);
+                unsigned cb = sc_now.cell_bad[t][k];
+                doc_card(rl, a, b, s, u.icon, t + 1, u.name, price,
+                         (hot ? CARD_HOT : 0) | (drop ? CARD_DROP : 0) | (fit ? fit : cb ? CARD_BAD : 0) | (u.tier != t + 1 || u.doctrine != cur ? CARD_MOVED : 0),
+                         nullptr, u.star, sc_now.tax[t][k]);
+                if (hot && !payload_now) {
+                    char why[200] = "";
+                    if (cb) doc_why(cb, g, cur, t, k, why, sizeof why);
+                    doc_tooltip_unit(u, t + 1, part, why, sc_now.cost[t][k], sc_now.cool[t][k], sc_now.tax[t][k]);
+                }
+                if (ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceNoPreviewTooltip)) {
+                    DocDrag dd = {0, part, t, k};
+                    ImGui::SetDragDropPayload("GOH_DOC", &dd, sizeof dd);
+                    ImGui::EndDragDropSource();
+                }
+                if (hot && ImGui::IsMouseClicked(ImGuiMouseButton_Right)) { g.unit[t][k] = -1; changed = true; }
+            } else {
+                char hint[64];
+                if (fit == CARD_OK && dtax) snprintf(hint, sizeof hint, TR("%d ОД (+%d%%)", "%d DP (+%d%%)"), delta, dtax);
+                else if (fit == CARD_OK) snprintf(hint, sizeof hint, TR("%d ОД", "%d DP"), delta);
+                else if (fit == CARD_BAD) snprintf(hint, sizeof hint, "%s", doc_why_short(bad));
+                else roles_text(DOC_TPL[g.tpl].cell[t][k], hint, sizeof hint, true);
+                doc_card(rl, a, b, s, "", t + 1, "", nullptr, CARD_EMPTY | (drop ? CARD_DROP : 0) | fit, hint);
+            }
+            drop_into(0, t, k);
+            ImGui::PopID();
+        }
+        ImGui::SetCursorScreenPos(ImVec2(r.x, r.y + ch + 8 * s));
+    }
+    ImGui::Dummy(ImVec2(0, 6 * s));
+    ImGui::PushFont(ui_button_font());
+    ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(DOC_GOLD_HI), "%s", TR("ПЕХОТА ДОКТРИНЫ (ЗА ЛС)", "DOCTRINE INFANTRY (MP)"));
+    ImVec2 ih0 = ImGui::GetItemRectMin(), ih1 = ImGui::GetItemRectMax();
+    ImGui::PopFont();
+    {   // the roster's kind, right of the title
+        char mt[200];
+        ImU32 mc;
+        inf_mode_text(sc_now, mt, sizeof mt, &mc);
+        ImFont *f = g_game_font_small ? g_game_font_small : ImGui::GetFont();
+        float mw = f->CalcTextSizeA(f->FontSize, FLT_MAX, 0, mt).x;
+        rl->AddText(f, f->FontSize, ImVec2(ih0.x + avail - mw, ih0.y + (ih1.y - ih0.y - f->FontSize) * .5f), sc_now.bad & (DOC_BAD_INF_MIX | DOC_BAD_INF_ELITE) ? DOC_RED : mc, mt);
+        if (ImGui::IsMouseHoveringRect(ImVec2(ih0.x + avail - mw, ih0.y), ImVec2(ih0.x + avail, ih1.y)) && !payload_now) { ImGui::BeginTooltip(); doc_rules_text(); ImGui::EndTooltip(); }
+    }
+    {
+        // two rows: tiers I, II above, III, IV below, each group under its label
+        float iw = (avail - 4 * 8 * s) / 5, ih = iw * .5f + 34 * s, lh = 17 * s;
+        ImVec2 r = ImGui::GetCursorScreenPos();
+        ImFont *lf = g_game_font_small ? g_game_font_small : ImGui::GetFont();
+        for (int k = 0; k < DOC_MAX_INF_SLOTS; k++) {
+            ImVec2 a(r.x + (k % 5) * (iw + 8 * s), r.y + lh + (k / 5) * (ih + 8 * s + lh)), b(a.x + iw, a.y + ih);
+            if (k == 0 || DOC_INF_TIER[k] != DOC_INF_TIER[k - 1]) {
+                char tl[24];
+                snprintf(tl, sizeof tl, TR("ТИР %s", "TIER %s"), ROMAN_T[DOC_INF_TIER[k]]);
+                rl->AddText(lf, lf->FontSize, ImVec2(a.x + 2 * s, a.y - lh + 1 * s), DOC_TIER, tl);
+            }
+            ImGui::SetCursorScreenPos(a);
+            ImGui::PushID(100 + k);
+            ImGui::InvisibleButton("##icell", ImVec2(iw, ih));
+            bool hot = ImGui::IsItemHovered();
+            int part = g.inf[k];
+            bool drop = payload_now && payload_now->kind == 1 && ImGui::IsMouseHoveringRect(a, b);
+            int fit = 0;
+            unsigned bad = 0;
+            if (payload_now && payload_now->kind == 1 && !(payload_now->tier >= 0 && payload_now->slot == k)) {
+                DocDesign n = g;
+                doc_place_inf(n, *payload_now, k);
+                bad = doc_allowed(g, n, cur);
+                if (part < 0 || drop) fit = !bad ? CARD_OK : drop || (bad & ~(unsigned)DOC_BAD_INF_TIER) ? CARD_BAD : 0;
+                if (drop) { hover_now = true; if (bad) doc_why_inf(bad, n, cur, k, hover_why, sizeof hover_why); else hover_why[0] = 0; }
+            }
+            if (part >= 0) {
+                const DocInf &f = g_doc_infs[part];
+                char price[32];
+                inf_price(f, price, sizeof price);
+                unsigned cb = sc_now.inf_bad[k];
+                doc_card(rl, a, b, s, f.icon, f.tier, f.name, price,
+                         (hot ? CARD_HOT : 0) | (drop ? CARD_DROP : 0) | (fit ? fit : cb ? CARD_BAD : 0) | (f.doctrine != cur ? CARD_MOVED : 0), nullptr,
+                         f.cls == DOC_INF_ELITE, 0, TR(INF_CLS_NAME[f.cls][0], INF_CLS_NAME[f.cls][1]), INF_CLS_COL[f.cls]);
+                if (hot && !payload_now) {
+                    char why[200] = "";
+                    if (cb) doc_why_inf(cb, g, cur, k, why, sizeof why);
+                    doc_tooltip_inf(f, why);
+                }
+                if (ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceNoPreviewTooltip)) {
+                    DocDrag dd = {1, part, 0, k};
+                    ImGui::SetDragDropPayload("GOH_DOC", &dd, sizeof dd);
+                    ImGui::EndDragDropSource();
+                }
+                if (hot && ImGui::IsMouseClicked(ImGuiMouseButton_Right)) { g.inf[k] = -1; changed = true; }
+            } else {
+                char hint[48];
+                if (fit == CARD_OK) snprintf(hint, sizeof hint, "%s", TR("сюда", "here"));
+                else if (fit == CARD_BAD) snprintf(hint, sizeof hint, "%s", doc_why_short(bad));
+                else snprintf(hint, sizeof hint, TR("отряд тира %s", "tier %s squad"), ROMAN_T[DOC_INF_TIER[k]]);
+                doc_card(rl, a, b, s, "", DOC_INF_TIER[k], "", nullptr, CARD_EMPTY | (drop ? CARD_DROP : 0) | fit, hint);
+            }
+            drop_into(1, 0, k);
+            ImGui::PopID();
+        }
+        ImGui::SetCursorScreenPos(ImVec2(r.x, r.y + 2 * (ih + 8 * s + lh)));
+    }
+    hover_on = hover_now;
+    if (!hover_now) hover_why[0] = 0;
+    ImGui::EndChild();
+
+    // the card under the mouse while dragging
+    if (payload_now) {
+        ImDrawList *fg = ImGui::GetForegroundDrawList();
+        ImVec2 m = io.MousePos;
+        float w = 150 * s, h = w * .5f + 34 * s;
+        ImVec2 a(m.x - w * .5f, m.y - h * .5f), b(a.x + w, a.y + h);
+        char price[32];
+        if (payload_now->kind == 0) {
+            const DocUnit &u = g_doc_units[payload_now->part];
+            unit_price(u, price, sizeof price);
+            doc_card(fg, a, b, s, u.icon, u.tier, u.name, price, CARD_HOT, nullptr, u.star);
+            if (hover_why[0]) {          // over a cell it does not fit: why, in red, under the card
+                ImFont *f = g_game_font ? g_game_font : ImGui::GetFont();
+                float fs = f->FontSize;
+                ImVec2 ts = f->CalcTextSizeA(fs, 420 * s, 420 * s, hover_why);
+                ImVec2 ta(floorf(m.x - ts.x * .5f), b.y + 6 * s);
+                fg->AddRectFilled(ImVec2(ta.x - 8 * s, ta.y - 4 * s), ImVec2(ta.x + ts.x + 8 * s, ta.y + ts.y + 4 * s), IM_COL32(20, 10, 8, 235));
+                fg->AddRect(ImVec2(ta.x - 8 * s, ta.y - 4 * s), ImVec2(ta.x + ts.x + 8 * s, ta.y + ts.y + 4 * s), DOC_RED);
+                fg->AddText(f, fs, ta, IM_COL32(255, 190, 170, 255), hover_why, nullptr, 420 * s);
+            }
+        }
+        else {
+            const DocInf &f = g_doc_infs[payload_now->part];
+            inf_price(f, price, sizeof price);
+            doc_card(fg, a, b, s, f.icon, f.tier, f.name, price, CARD_HOT, nullptr, f.cls == DOC_INF_ELITE, 0, TR(INF_CLS_NAME[f.cls][0], INF_CLS_NAME[f.cls][1]), INF_CLS_COL[f.cls]);
+        }
+        if (payload_now->kind == 1 && hover_why[0]) {
+            ImFont *f = g_game_font ? g_game_font : ImGui::GetFont();
+            float fs = f->FontSize;
+            ImVec2 ts = f->CalcTextSizeA(fs, 420 * s, 420 * s, hover_why);
+            ImVec2 ta(floorf(m.x - ts.x * .5f), b.y + 6 * s);
+            fg->AddRectFilled(ImVec2(ta.x - 8 * s, ta.y - 4 * s), ImVec2(ta.x + ts.x + 8 * s, ta.y + ts.y + 4 * s), IM_COL32(20, 10, 8, 235));
+            fg->AddRect(ImVec2(ta.x - 8 * s, ta.y - 4 * s), ImVec2(ta.x + ts.x + 8 * s, ta.y + ts.y + 4 * s), DOC_RED);
+            fg->AddText(f, fs, ta, IM_COL32(255, 190, 170, 255), hover_why, nullptr, 420 * s);
+        }
+    }
+
+    // ---- the footer: what to do, and how full it is
+    int nu = 0, ni = 0;
+    for (int t = 0; t < 3; t++) for (int k = 0; k < 3; k++) nu += g.unit[t][k] >= 0;
+    for (int k = 0; k < DOC_MAX_INF_SLOTS; k++) ni += g.inf[k] >= 0;
+    ImGui::SetCursorScreenPos(ImVec2(body0.x, body0.y + body_h + 8 * s));
+    if (note[0] && ImGui::GetTime() < note_until) ImGui::TextColored(ImColor(209, 120, 54), "%s", note);
+    else ImGui::TextDisabled("%s", TR("Перетащите карточку в ячейку или кликните по ней · зелёная ячейка — встанет, красная — нет · ПКМ — убрать",
+                                      "Drag a card onto a cell or click it · green cell: it fits, red: it does not · right click to empty"));
+    ImGui::SameLine();
+    char cnt[96];
+    snprintf(cnt, sizeof cnt, TR("Звёзды %d/%d · юниты %d/9 · пехота %d/%d, имбовых %d", "Stars %d/%d · units %d/9 · infantry %d/%d, elite %d"), sc_now.stars, DOC_MAX_STARS, nu, ni, DOC_MAX_INF_SLOTS, sc_now.inf_elite);
+    ImGui::SetCursorPosX(ImGui::GetWindowContentRegionMax().x - ImGui::CalcTextSize(cnt).x);
+    ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(DOC_GOLD_HI), "%s", cnt);
+    ImGui::End();
+    g_doc_win = open;
+    if (changed) { doc_set(cur, &g); seen_rev = g_doc_rev; }
+}
+
 static void draw(IDXGISwapChain *sc) {
     if (!make_rtv(sc)) return;
     ImGuiIO &io = ImGui::GetIO();
@@ -3003,6 +4241,10 @@ static void draw(IDXGISwapChain *sc) {
     ImGui_ImplWin32_NewFrame();
     ImGui::NewFrame();
     hotkeys();
+#ifndef COMPETITIVE_ONLY
+    soap_frame(GetForegroundWindow() == g_hwnd && !g_ctl.preparing);
+    soap_video();
+#endif
     camo_draw(g_dev, g_hwnd);
     farshoot_text();
     press_frame();
@@ -3014,7 +4256,11 @@ static void draw(IDXGISwapChain *sc) {
     if (panel_shown()) panel();
     if (charts_shown()) charts();
     if (music_shown()) music_window();
+#ifndef COMPETITIVE_ONLY
+    if (g_soap_win) soap_window();
+#endif
     if (balance_shown()) balance_window();
+    if (doc_shown()) doc_window();
     pvp_block();
     chat_block();
     lobby_overlay();
@@ -3029,6 +4275,9 @@ static void draw(IDXGISwapChain *sc) {
         ImGui::GetBackgroundDrawList()->AddRectFilled(ImVec2(0, 0), io.DisplaySize, IM_COL32(0, 0, 0, 120));
         prep_window();
     }
+#ifdef GOH_DOOM
+    if (doom_shown()) doom_window();
+#endif
     ImGui::Render();
     hit_boxes();
     ImDrawData *dd = ImGui::GetDrawData();
@@ -3052,6 +4301,7 @@ static void draw(IDXGISwapChain *sc) {
 // back through our slot) the stack ran out (2026-10-31).
 extern "C" void ui_present(void *device) {
     IDXGISwapChain *sc = *(IDXGISwapChain **)((uint8_t *)device + 0xa8);
+    perf_frame();
     if (!sc || !g_ui_draw) return;
     if (!g_ready && !g_failed) {
         DXGI_SWAP_CHAIN_DESC d;

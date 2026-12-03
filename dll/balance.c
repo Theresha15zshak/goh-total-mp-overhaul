@@ -116,12 +116,262 @@ static void tuned_file(const char *s, size_t n, uint8_t *st) {
     }
 }
 
-static void *open_hook(void *path, uint32_t mode) {
-    void *r = g_open(path, mode);
+// ---- custom doctrines, test ([debug] doctrine_file in goh_snapshots.ini) ------------------------------------
+// With the switch on, the late German roster comes whole from that file (any length: the game keeps it stored in the
+// pak, so the stream is a view we point at our copy). Read by the game and by the host's server alike (same folder).
+#define DOC_PATH "set/multiplayer/units/late/units_ger.set"
+static char g_doc_file[MAX_PATH];
+static int g_doc_feature;                // names, pictures and copies' ids known (balance_install)
+static uint8_t *g_doc_data;
+static size_t g_doc_size;
+
+static int doc_load(void) {
+    if (g_doc_data) return 1;
+    HANDLE h = CreateFileA(g_doc_file, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    if (h == INVALID_HANDLE_VALUE) { rc_log("doctrine: %s not found", g_doc_file); return 0; }
+    DWORD n = GetFileSize(h, NULL), got = 0;
+    uint8_t *b = n && n < (16u << 20) ? malloc(n) : NULL;     // lives as long as the game may read it
+    if (b && ReadFile(h, b, n, &got, NULL) && got == n) { g_doc_data = b; g_doc_size = n; }
+    else free(b);
+    CloseHandle(h);
+    if (g_doc_data) rc_log("doctrine: %s, %u bytes", g_doc_file, (unsigned)g_doc_size);
+    return g_doc_data != NULL;
+}
+
+// 1: the stream is ours now (or should have been: the game's is left). The late rosters of Germany and the Soviet Union
+// (the test file stands for Germany's).
+static int doc_swap(const char *s, size_t n, uint8_t *st) {
+    if (!g_balance_on || !g_balance_ready || (!g_doc_file[0] && !doc_any_on())) return 0;
+    int army = names_file(s, n, DOC_PATH) ? DOC_GER : names_file(s, n, "set/multiplayer/units/late/units_rus.set") ? DOC_RUS : -1;
+    if (army < 0 || (g_doc_file[0] && army != DOC_GER)) return 0;
+    uintptr_t vt = *(uintptr_t *)st - (uintptr_t)g_base;
+    uint8_t *b = *(uint8_t **)(st + 8), *e = *(uint8_t **)(st + 0x28);
+    if (vt != L->vt_buffer_stream || !b || e <= b || *(uint64_t *)(st + 0x20) || *(uint8_t **)(st + 0x30) != b) {
+        rc_log("doctrine: %.*s: stream %llx not as expected, the game's file stays", (int)n, s, (unsigned long long)vt);
+        return 1;
+    }
+    uint8_t *data;
+    size_t size;
+    char what[256] = "test file";
+    if (g_doc_file[0]) {
+        if (!doc_load()) return 1;
+        data = g_doc_data; size = g_doc_size;
+    } else {
+        // the designs on, over the game's own file (checked against the one read at start, the same pak on every machine)
+        if (!doc_is_game_roster(army, b, (size_t)(e - b))) {
+            rc_log("doctrine: %.*s is not the game's file: no custom doctrines", (int)n, s);
+            return 1;
+        }
+        data = doc_build(b, (size_t)(e - b), &size, what, sizeof what, army);    // lives as long as the game may read it
+        if (!data) return 0;            // no design on for this army (or it could not be built): the game's file
+    }
+    *(uint8_t **)(st + 8) = data; *(uint8_t **)(st + 0x10) = data + size; *(uint64_t *)(st + 0x18) = size;
+    *(uint8_t **)(st + 0x30) = data; *(uint8_t **)(st + 0x28) = data + size;
+    InterlockedIncrement(&g_balance_reads);
+    g_balance_last = 1;
+    rc_log("doctrine: the game opens %.*s: ours (%u bytes, was %u): %s", (int)n, s, (unsigned)size, (unsigned)(e - b), what);
+    return 1;
+}
+
+// A copy of a doctrine unit in a custom doctrine has its own id: the original's with "__<doctrine><tier>" (two digits)
+// before any "(ger)". The game finds a unit's picture by its id (scene/unit_icon/<id>.ebm): asked for a copy's, it
+// gets the original's. 1: *out is the path without the mark (a std::string of ours over the caller's text[MAX_PATH]).
+// Called on any thread: both live on the caller's stack.
+static int doc_unmark(const char *s, size_t n, void *path, uint8_t *out, char *text) {
+    for (size_t i = 0; i + 4 <= n; i++) {
+        if (s[i] != '_' || s[i + 1] != '_' || s[i + 2] < '0' || s[i + 2] > '9' || s[i + 3] < '0' || s[i + 3] > '9') continue;
+        if (n - 4 >= MAX_PATH) return 0;
+        memcpy(text, s, i);
+        memcpy(text + i, s + i + 4, n - i - 4);
+        size_t m = n - 4;
+        text[m] = 0;
+        // the path object (686cd0: a std::string and at +0x20 a cached look-up, 0x28 bytes): its text ours, no cache
+        memcpy(out, path, 0x28);
+        *(uint64_t *)(out + 0x20) = 0;
+        if (m < 16) { memcpy(out, text, m + 1); *(uint64_t *)(out + 0x18) = 15; }
+        else { *(char **)out = text; *(uint64_t *)(out + 0x18) = MAX_PATH - 1; }
+        *(uint64_t *)(out + 0x10) = m;
+        static int told;
+        if (told++ < 12) rc_log("doctrine: %.*s -> %s", (int)n, s, text);
+        return 1;
+    }
+    return 0;
+}
+
+// The names: the game reads them once at start from .pot files ("desc/squad/<id>" -> "<tier> Name"). For every
+// doctrine unit and late infantry squad of Germany, an entry per doctrine and tier its copy could have, the tier in
+// the name the copy's: appended to the file as the game opens it (the pak keeps it stored: a view we point at ours).
+static const char *const ROMAN[] = {"", "I", "II", "III", "IV"};
+
+// one entry's id and text from "msgctxt "<prefix><id>"\nmsgid "<text>"" (prefix "desc/squad/" unless given): 1 found,
+// p moved past it
+static int pot_next_key(const char **p, const char *end, const char *prefix, const char **id, size_t *idn, const char **tx, size_t *txn) {
+    char KEY[48];
+    size_t kn = (size_t)snprintf(KEY, sizeof KEY, "msgctxt \"%s", prefix);
+    for (const char *q = *p; q + kn + 1 < end; q++) {
+        if (memcmp(q, KEY, kn)) continue;
+        const char *a = q + kn, *b = a;
+        while (b < end && *b != '"' && *b != '\n') b++;
+        const char *m = b;
+        while (m < end && *m != '\n') m++;
+        if (m + 8 >= end || memcmp(m + 1, "msgid \"", 7)) { *p = b; continue; }
+        const char *c = m + 8, *e = c;
+        while (e < end && *e != '\n') e++;
+        while (e > c && e[-1] != '"') e--;
+        if (e <= c) { *p = b; continue; }
+        *id = a; *idn = (size_t)(b - a); *tx = c; *txn = (size_t)(e - 1 - c); *p = e;
+        return 1;
+    }
+    return 0;
+}
+static int pot_next(const char **p, const char *end, const char **id, size_t *idn, const char **tx, size_t *txn) {
+    return pot_next_key(p, end, "desc/squad/", id, idn, tx, txn);
+}
+
+static size_t put(char *o, size_t at, size_t cap, const char *s, size_t n) {
+    if (at + n < cap) memcpy(o + at, s, n);
+    return at + n;
+}
+
+// kind 0: doctrine units ("( III )" in the text, tiers 1..3); kind 1: squads ("(2)", tiers 1..4, late ones only)
+static size_t pot_entries(const char *b, size_t n, int kind, char *o, size_t cap) {
+    const char *p = b, *end = b + n, *id, *tx;
+    size_t idn, txn, at = 0;
+    while (pot_next(&p, end, &id, &idn, &tx, &txn)) {
+        if (kind == 0 ? idn < 9 || memcmp(id, "doctrine_", 9) : idn < 6 || memcmp(id, "squad_", 6)) continue;
+        if (kind == 1) { int late = 0; for (size_t i = 0; i + 5 <= idn; i++) if (!memcmp(id + i, "_late", 5)) late = 1; if (!late) continue; }
+        size_t base = idn >= 5 && id[idn - 5] == '(' && id[idn - 1] == ')' ? idn - 5 : idn;      // "(ger)", "(rus)"
+        // the tier mark in the text: "( I )" .. "( III )" or "(1)" .. "(4)"
+        const char *ms = NULL; size_t ml = 0;
+        for (size_t i = 0; i + 3 <= txn && !ms; i++) {
+            if (tx[i] != '(') continue;
+            size_t j = i + 1;
+            if (kind == 0) { if (tx[j] != ' ') continue; j++; while (j < txn && tx[j] == 'I') j++; if (j + 1 < txn && tx[j] == ' ' && tx[j + 1] == ')' && j > i + 2) { ms = tx + i; ml = j + 2 - i; } }
+            else if (tx[j] >= '1' && tx[j] <= '4' && j + 1 < txn && tx[j + 1] == ')') { ms = tx + i; ml = 3; }
+        }
+        for (int d = 0; d < 6; d++)
+            for (int t = 1; t <= (kind == 0 ? 3 : 4); t++) {
+                char mark[8], tier[16];
+                snprintf(mark, sizeof mark, "__%d%d", d, t);
+                if (kind == 0) snprintf(tier, sizeof tier, "( %s )", ROMAN[t]); else snprintf(tier, sizeof tier, "(%d)", t);
+                at = put(o, at, cap, "\nmsgctxt \"desc/squad/", 21);
+                at = put(o, at, cap, id, base);
+                at = put(o, at, cap, mark, 4);
+                at = put(o, at, cap, id + base, idn - base);
+                at = put(o, at, cap, "\"\nmsgid \"", 9);
+                if (ms) {
+                    at = put(o, at, cap, tx, (size_t)(ms - tx));
+                    at = put(o, at, cap, tier, strlen(tier));
+                    at = put(o, at, cap, ms + ml, txn - (size_t)(ms + ml - tx));
+                } else at = put(o, at, cap, tx, txn);
+                at = put(o, at, cap, "\"\nmsgstr \"\"\n", 12);
+            }
+    }
+    return at;
+}
+
+// kind 2: the copies of the MP purchases a doctrine may have cheaper (doctrine.c MP_DISCOUNT): "<id>__<d>0", the name
+// (desc/entity, also as desc/squad) and the line under it (info/special) of the original
+static size_t pot_mp_entries(const char *b, size_t n, char *o, size_t cap) {
+    static const char *const KEYS[] = {"desc/entity/", "info/special/"};
+    size_t at = 0;
+    for (int kk = 0; kk < 2; kk++) {
+        const char *p = b, *end = b + n, *id, *tx;
+        size_t idn, txn;
+        while (pot_next_key(&p, end, KEYS[kk], &id, &idn, &tx, &txn)) {
+            if (!doc_mp_listed(id, idn)) continue;
+            for (int d = 0; d < 6; d++)
+                for (int as = 0; as < (kk == 0 ? 2 : 1); as++) {
+                    char mark[8];
+                    snprintf(mark, sizeof mark, "__%d0", d);
+                    const char *key = as ? "desc/squad/" : KEYS[kk];
+                    at = put(o, at, cap, "\nmsgctxt \"", 10);
+                    at = put(o, at, cap, key, strlen(key));
+                    at = put(o, at, cap, id, idn);
+                    at = put(o, at, cap, mark, 4);
+                    at = put(o, at, cap, "\"\nmsgid \"", 9);
+                    at = put(o, at, cap, tx, txn);
+                    at = put(o, at, cap, "\"\nmsgstr \"\"\n", 12);
+                }
+        }
+    }
+    return at;
+}
+
+static void doc_names(const char *s, size_t n, uint8_t *st) {
+    int kind = names_file(s, n, "interface/text/desc/desc_squad_doctrines_ger.pot") || names_file(s, n, "interface/text/desc/desc_squad_doctrines_rus.pot") ? 0
+             : names_file(s, n, "interface/text/desc/desc_squad_ger.pot") || names_file(s, n, "interface/text/desc/desc_squad_rus.pot") ? 1
+             : names_file(s, n, "interface/text/desc/desc_vehicles_ger.pot") || names_file(s, n, "interface/text/desc/desc_vehicles_rus.pot") ? 2 : -1;
+    if (kind < 0) return;
+    uintptr_t vt = *(uintptr_t *)st - (uintptr_t)g_base;
+    uint8_t *b = *(uint8_t **)(st + 8), *e = *(uint8_t **)(st + 0x28);
+    if ((vt != L->vt_buffer_stream && vt != L->vt_zip_stream) || !b || e <= b || *(uint64_t *)(st + 0x20) || *(uint8_t **)(st + 0x30) != b) {
+        rc_log("doctrine: %.*s: stream %llx not as expected, no names for copies", (int)n, s, (unsigned long long)vt);
+        return;
+    }
+    size_t size = (size_t)(e - b), more = kind == 2 ? pot_mp_entries((const char *)b, size, NULL, 0) : pot_entries((const char *)b, size, kind, NULL, 0);
+    char *c = malloc(size + more + 1);                          // lives as long as the game may read it
+    if (!c) return;
+    memcpy(c, b, size);
+    if (kind == 2) pot_mp_entries((const char *)b, size, c + size, more + 1);
+    else pot_entries((const char *)b, size, kind, c + size, more + 1);
+    size += more;
+    *(uint8_t **)(st + 8) = (uint8_t *)c; *(uint8_t **)(st + 0x10) = (uint8_t *)c + size; *(uint64_t *)(st + 0x18) = size;
+    *(uint8_t **)(st + 0x30) = (uint8_t *)c; *(uint8_t **)(st + 0x28) = (uint8_t *)c + size;
+    // a stream that owns its buffer (+0x3a) deletes it when it goes (base dtor 689480): ours is not the game's to
+    // delete, and the game's own buffer (a packed entry unpacked, some kilobytes) is left behind
+    *(st + 0x3a) = 0;
+    rc_log("doctrine: %.*s: %u bytes of names for copies added", (int)n, s, (unsigned)more);
+}
+
+// Before it opens a unit's picture the game asks whether the file is there (673a30, a jump to 63f3b0(path, 0, 0));
+// for a copy it is not, and the picture becomes "stub". Asked for a copy's, the answer is the original's.
+#define FN_EXISTS       0x673a30
+#define FN_EXISTS_IMPL  0x63f3b0
+static const uint8_t EXISTS_INS[16] = {0x45, 0x33, 0xc0, 0x33, 0xd2, 0xe9, 0x76, 0xb9, 0xfc, 0xff, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc};
+typedef char (*exists_fn)(void *path, uint64_t a, uint64_t b);
+static exists_fn g_exists_impl;
+
+// A unit's picture: the mark comes out of the caller's own path (a std::string only gets shorter, in place), so what
+// follows (the scene that loads the picture by that path) is the original's all the way.
+static char exists_hook(void *path) {
     const char *s;
     size_t n;
+    if (g_doc_feature && str_view(path, &s, &n) && n < MAX_PATH && strstr(s, "unit_icon")) {
+        uint8_t other[0x40];
+        char text[MAX_PATH];
+        if (doc_unmark(s, n, path, other, text)) {
+            size_t m = n - 4;
+            memcpy((char *)s, text, m + 1);
+            *(uint64_t *)((uint8_t *)path + 0x10) = m;
+            *(uint64_t *)((uint8_t *)path + 0x20) = 0;
+        }
+    }
+    return g_exists_impl(path, 0, 0);
+}
+
+static void exists_install(uint8_t *exe, void (*patch)(void *, const void *, size_t)) {
+    if (memcmp(exe + FN_EXISTS, EXISTS_INS, sizeof EXISTS_INS)) { rc_log("doctrine: unexpected code at the file check, copies keep the stub picture"); return; }
+    g_exists_impl = (exists_fn)(exe + FN_EXISTS_IMPL);
+    uint8_t jmp[12] = {0x48, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xe0};     // mov rax, exists_hook; jmp rax
+    uint64_t fn = (uint64_t)(uintptr_t)exists_hook; memcpy(jmp + 2, &fn, 8);
+    patch(exe + FN_EXISTS, jmp, sizeof jmp);
+    rc_log("doctrine: pictures of copies found by the original's");
+}
+
+static void *open_hook(void *path, uint32_t mode) {
+    const char *s;
+    size_t n;
+    if (g_doc_feature && str_view(path, &s, &n)) {
+        uint8_t other[0x40];
+        char text[MAX_PATH];
+        if (doc_unmark(s, n, path, other, text)) return g_open(other, mode);
+    }
+    void *r = g_open(path, mode);
     if (!r || !str_view(path, &s, &n)) return r;
     if (L == &LAYOUTS[1] && pathing_wants()) tuned_file(s, n, r);
+    if (g_doc_feature) doc_names(s, n, r);
+    if (doc_swap(s, n, r)) return r;
     for (size_t i = 0; i < NFILES; i++) {
         if (!names_file(s, n, BALANCE_FILES[i].path)) continue;
         const BalanceFile *f = &BALANCE_FILES[i];
@@ -214,6 +464,19 @@ int balance_install(uint8_t *exe, const char *dir, uint8_t *(*alloc)(size_t), vo
     }
     g_base = exe;
     snprintf(g_dir_copy, sizeof g_dir_copy, "%s", dir);
+    {
+        char ini[MAX_PATH], name[MAX_PATH];
+        snprintf(ini, sizeof ini, "%sgoh_snapshots.ini", dir);
+        GetPrivateProfileStringA("debug", "doctrine_file", "", name, sizeof name, ini);
+        if (name[0]) {
+            if (name[1] == ':' || name[0] == '\\') snprintf(g_doc_file, sizeof g_doc_file, "%s", name);
+            else snprintf(g_doc_file, sizeof g_doc_file, "%s%s", dir, name);
+            rc_log("doctrine: test roster %s (with the switch on)", g_doc_file);
+        }
+        g_doc_feature = 1;
+        if (!server) exists_install(exe, patch);
+        doc_init(dir);
+    }
     // the game's first 10 bytes, then on into it; the entry jumps to our hook
     uint8_t *t = alloc(32), *s = alloc(16);
     if (!t || !s) return 0;

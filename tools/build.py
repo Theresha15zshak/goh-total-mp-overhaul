@@ -18,10 +18,23 @@ CFLAGS = ['-O2', '-Wall', '-Wno-unused-function', '-I' + IMGUI, '-I' + os.path.j
 CFLAGS.append('-I' + OBJ)    # balance_data.h, made below
 if VARIANT == 'competitive':
     CFLAGS.append('-DCOMPETITIVE_ONLY')
+# `python tools/build.py doom`: the whole mod plus the original Doom on Shift+F3 (dll/doom.c), a personal build
+# (build/doom/iphlpapi.dll). The engine is doomgeneric (GPLv2) from .local_doom/doomgeneric, never committed or
+# released; the WAD goes in %USERPROFILE%\.goh_total_mp_overhaul\doom.
+DOOM = os.path.join(ROOT, '.local_doom', 'doomgeneric', 'doomgeneric')
+DOOM_SRC = ('dummy am_map doomdef doomstat dstrings d_event d_items d_iwad d_loop d_main d_mode d_net f_finale f_wipe '
+            'g_game hu_lib hu_stuff info i_cdmus i_endoom i_joystick i_scale i_sound i_system i_timer memio m_argv '
+            'm_bbox m_cheat m_config m_controls m_fixed m_menu m_misc m_random p_ceilng p_doors p_enemy p_floor '
+            'p_inter p_lights p_map p_maputl p_mobj p_plats p_pspr p_saveg p_setup p_sight p_spec p_switch '
+            'p_telept p_tick p_user r_bsp r_data r_draw r_main r_plane r_segs r_sky r_things sha1 sounds statdump '
+            'st_lib st_stuff s_sound tables v_video wi_stuff w_checksum w_file w_main w_wad z_zone w_file_stdc '
+            'i_input i_video doomgeneric').split()
+if VARIANT == 'doom':
+    CFLAGS += ['-DGOH_DOOM', '-I' + DOOM]
 
-C_SRC = ['dll/goh_replay.c', 'dll/proxy_iphlpapi.c', 'dll/snap.c', 'dll/keep.c', 'dll/lz.c', 'dll/prof.c', 'dll/balance.c',
-         'dll/online.c', 'dll/pvp.c', 'dll/always_day.c', 'dll/farshoot.c', 'dll/pathing.c', 'dll/uistat.c', 'dll/census.c', 'dll/report.c', 'dll/steamlobby.c', 'dll/update.c', 'dll/rea.c']
-CPP_SRC = ['dll/ui.cpp', 'dll/music.cpp'] + [os.path.join(IMGUI, f) for f in
+C_SRC = ['dll/goh_replay.c', 'dll/proxy_iphlpapi.c', 'dll/snap.c', 'dll/keep.c', 'dll/lz.c', 'dll/prof.c', 'dll/balance.c', 'dll/doctrine.c',
+         'dll/online.c', 'dll/pvp.c', 'dll/always_day.c', 'dll/farshoot.c', 'dll/pathing.c', 'dll/uistat.c', 'dll/census.c', 'dll/report.c', 'dll/steamlobby.c', 'dll/update.c', 'dll/perf.c', 'dll/rea.c']
+CPP_SRC = ['dll/ui.cpp', 'dll/music.cpp', 'dll/soap.cpp'] +[os.path.join(IMGUI, f) for f in
                             ('imgui.cpp', 'imgui_draw.cpp', 'imgui_tables.cpp', 'imgui_widgets.cpp',
                              'backends/imgui_impl_dx11.cpp', 'backends/imgui_impl_win32.cpp')]
 LIBS = ['-ld3d11', '-ldxgi', '-ld3dcompiler_47', '-ldwmapi', '-limm32', '-lgdi32', '-luser32', '-lshell32', '-lwinmm',
@@ -292,6 +305,34 @@ def mod_version():
     return time.strftime('%Y.%m.%d-%H%M') + ('-' + rev if rev else '')
 
 
+def doom_objs():
+    """doomgeneric's files, built apart: its exit() ends Doom's thread (dg_exit), its config and saves go to our folder"""
+    if not os.path.isdir(DOOM):
+        sys.exit('no %s: git clone https://github.com/ozkl/doomgeneric .local_doom/doomgeneric' % DOOM)
+    d_main = os.path.join(DOOM, 'd_main.c')
+    s = open(d_main, encoding='latin-1').read()
+    if 'dg_config_dir' not in s:
+        old = '        M_SetConfigDir(NULL);'
+        assert s.count(old) == 1
+        s = s.replace(old, '        { extern char *dg_config_dir(void); M_SetConfigDir(dg_config_dir()); }')
+        open(d_main, 'w', encoding='latin-1').write(s)
+    out_dir = os.path.join(OBJ, 'doom')
+    os.makedirs(out_dir, exist_ok=True)
+    os.makedirs(os.path.join(ROOT, '.local_doom', 'stub'), exist_ok=True)
+    open(os.path.join(ROOT, '.local_doom', 'stub', 'SDL_mixer.h'), 'a').close()   # i_sound.c includes it with FEATURE_SOUND
+    flags = ['-O2', '-w', '-I' + DOOM, '-I' + os.path.join(ROOT, '.local_doom', 'stub'), '-DFEATURE_SOUND',
+             '-Dexit=dg_exit', '-D_DEFAULT_SOURCE', '-include', 'stdlib.h']
+    objs = []
+    for name in DOOM_SRC + ['doom_dg']:
+        src = os.path.join(ROOT, 'dll', 'doom_dg.c') if name == 'doom_dg' else os.path.join(DOOM, name + '.c')
+        o = os.path.join(out_dir, name + '.o')
+        if not os.path.exists(o) or os.path.getmtime(o) < os.path.getmtime(src):
+            print('compile doom', name)
+            zig('cc', *TARGET, *flags, '-c', src, '-o', o)
+        objs.append(o)
+    return objs
+
+
 def main():
     os.makedirs(OBJ, exist_ok=True)
     subprocess.run([sys.executable, os.path.join(ROOT, 'tools', 'imgui_skin.py'), IMGUI], check=True)   # GImGuiSkin into the submodule
@@ -303,7 +344,9 @@ def main():
     CFLAGS.append('-DBALANCE_TAG="%s"' % tag)
     version = mod_version()
     CFLAGS.append('-DMOD_VERSION="%s"' % version)
-    objs = [obj(s) for s in C_SRC + CPP_SRC]
+    objs = [obj(s) for s in C_SRC + CPP_SRC + (['dll/doom.c'] if VARIANT == 'doom' else [])]
+    if VARIANT == 'doom':
+        objs += doom_objs()
     # no -static: with -shared zig would emit an ar archive; its libc++ is linked in statically anyway
     zig('c++', *TARGET, '-shared', '-O2', '-o', OUT, *objs, *LIBS)
     open(OUT + '.version', 'w').write(version)
