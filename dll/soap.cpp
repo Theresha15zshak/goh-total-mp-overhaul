@@ -28,6 +28,8 @@ static size_t g_next_file;
 static unsigned g_rng = 0x2545f491u;
 static unsigned rnd() { g_rng ^= g_rng << 13; g_rng ^= g_rng >> 17; g_rng ^= g_rng << 5; return g_rng; }
 
+extern "C" int soap_join_parts(const wchar_t *dir);   // soap_join.c
+
 static void soap_folder(wchar_t *out, size_t n) {
     wchar_t dir[MAX_PATH];
     MultiByteToWideChar(CP_ACP, 0, g_dir, -1, dir, MAX_PATH);
@@ -325,6 +327,11 @@ static bool wanted() {
 
 static DWORD WINAPI soap_thread(LPVOID) {
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    {   // clips kept in git as parts (soap_join.c): joined once, here, before the folder is read again
+        wchar_t dir[MAX_PATH];
+        soap_folder(dir, MAX_PATH);
+        if (soap_join_parts(dir)) InterlockedExchange(&g_files_dirty, 1);
+    }
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     if (FAILED(MFStartup(MF_VERSION, MFSTARTUP_LITE))) { rc_log("soap: Media Foundation unavailable"); return 0; }
     HMODULE xa = LoadLibraryA("xaudio2_9.dll");

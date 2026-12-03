@@ -17,3 +17,6 @@ dist/**/replay_unlock/
 *.exe
 *.zip
 *.log
+
+# soap clips: someone else's videos stay on this PC only (EXPERIMENTAL-full joins parts, dll/soap_join.c)
+experimental/soap/

@@ -33,7 +33,7 @@ if VARIANT == 'doom':
     CFLAGS += ['-DGOH_DOOM', '-I' + DOOM]
 
 C_SRC = ['dll/goh_replay.c', 'dll/proxy_iphlpapi.c', 'dll/snap.c', 'dll/keep.c', 'dll/lz.c', 'dll/prof.c', 'dll/balance.c', 'dll/doctrine.c',
-         'dll/online.c', 'dll/pvp.c', 'dll/always_day.c', 'dll/farshoot.c', 'dll/pathing.c', 'dll/uistat.c', 'dll/census.c', 'dll/report.c', 'dll/steamlobby.c', 'dll/update.c', 'dll/perf.c', 'dll/rea.c']
+         'dll/online.c', 'dll/pvp.c', 'dll/always_day.c', 'dll/farshoot.c', 'dll/pathing.c', 'dll/uistat.c', 'dll/census.c', 'dll/report.c', 'dll/steamlobby.c', 'dll/update.c', 'dll/perf.c', 'dll/rea.c', 'dll/soap_join.c']
 CPP_SRC = ['dll/ui.cpp', 'dll/music.cpp', 'dll/soap.cpp'] +[os.path.join(IMGUI, f) for f in
                             ('imgui.cpp', 'imgui_draw.cpp', 'imgui_tables.cpp', 'imgui_widgets.cpp',
                              'backends/imgui_impl_dx11.cpp', 'backends/imgui_impl_win32.cpp')]
