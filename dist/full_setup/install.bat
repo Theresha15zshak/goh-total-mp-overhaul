@@ -1,8 +1,9 @@
 @echo off
 chcp 65001 >nul
 setlocal
-rem Puts the mod's files into the game's binaries\x64: iphlpapi.dll (the mod), xvidcore.dll (REA replay fix),
-rem goh_snapshots.ini (instant replay jumps on). The game's own xvidcore.dll is kept as xvidcore_orig.dll.
+rem Puts the mod's files into the game's binaries\x64: iphlpapi.dll (the mod, with the REA replay fix inside it since
+rem 2026.12.03) and goh_snapshots.ini (instant replay jumps on). The 64 KB xvidcore.dll of older packs goes back to
+rem the game's own; another mod's replay fix (Replays Unlocked, 75 KB) is left as it is.
 rem The replay_unlock mod of earlier packs goes: the Replays tab comes from iphlpapi.dll now (old_mod.ps1).
 tasklist /fi "imagename eq call_to_arms.exe" | find /i "call_to_arms.exe" >nul && (echo Сначала закрой игру. / Close the game first. & pause & exit /b 1)
 for /f "usebackq delims=" %%P in (`powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0find_game.ps1"`) do set "BIN=%%P"
@@ -13,13 +14,13 @@ if not defined BIN (
 )
 echo Папка игры / Game folder: %BIN%
 
-rem the game's own xvidcore.dll is about 1 MB, the replay fix 64 KB
-if not exist "%BIN%\xvidcore_orig.dll" (
-    if exist "%BIN%\xvidcore.dll" move "%BIN%\xvidcore.dll" "%BIN%\xvidcore_orig.dll" >nul || goto :fail
-) else (
-    if exist "%BIN%\xvidcore.dll" for %%F in ("%BIN%\xvidcore.dll") do if %%~zF GTR 300000 move /y "%BIN%\xvidcore.dll" "%BIN%\xvidcore_orig.dll" >nul || goto :fail
+rem the game's own xvidcore.dll is about 1 MB; the REA copy of our older packs is 64512 bytes
+set "OLDREA="
+if exist "%BIN%\xvidcore_orig.dll" if exist "%BIN%\xvidcore.dll" for %%F in ("%BIN%\xvidcore.dll") do if %%~zF EQU 64512 set "OLDREA=1"
+if defined OLDREA (
+    move /y "%BIN%\xvidcore.dll" "%BIN%\xvidcore_rea_old.dll" >nul || goto :fail
+    move "%BIN%\xvidcore_orig.dll" "%BIN%\xvidcore.dll" >nul || goto :fail
 )
-copy /y "%~dp0files\xvidcore.dll" "%BIN%\xvidcore.dll" >nul || goto :fail
 copy /y "%~dp0files\iphlpapi.dll" "%BIN%\iphlpapi.dll" >nul || goto :fail
 copy /y "%~dp0files\goh_snapshots.ini" "%BIN%\goh_snapshots.ini" >nul || goto :fail
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0old_mod.ps1" "%BIN%"

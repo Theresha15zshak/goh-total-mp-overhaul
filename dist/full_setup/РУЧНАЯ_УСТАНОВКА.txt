@@ -10,11 +10,11 @@
 
 1. Файлы в ИГРА\binaries\x64
 ----------------------------
-  а) В этой папке найди xvidcore.dll (файл игры, около 1 МБ) и переименуй его
-     в xvidcore_orig.dll. Не удаляй: он нужен фиксу реплеев.
-  б) Скопируй туда три файла из папки files этого архива:
-       files\iphlpapi.dll       — сам мод
-       files\xvidcore.dll       — фикс реплеев (около 64 КБ)
+  а) Только если стоял старый архив: когда в папке есть xvidcore_orig.dll, а xvidcore.dll маленький
+     (около 64 КБ), удали xvidcore.dll и переименуй xvidcore_orig.dll в xvidcore.dll.
+     Фикс реплеев теперь внутри iphlpapi.dll.
+  б) Скопируй туда два файла из папки files этого архива:
+       files\iphlpapi.dll       — сам мод, с фиксом реплеев
        files\goh_snapshots.ini  — включает мгновенную перемотку реплеев
      Если Windows спросит про замену, соглашайся.
 
@@ -35,8 +35,8 @@
 
 Ручное удаление
 ===============
-  1. Из ИГРА\binaries\x64 удали iphlpapi.dll, goh_snapshots.ini, goh_online.ini и xvidcore.dll,
-     затем переименуй xvidcore_orig.dll обратно в xvidcore.dll.
+  1. Из ИГРА\binaries\x64 удали iphlpapi.dll, goh_snapshots.ini и goh_online.ini. Только если там
+     есть xvidcore_orig.dll: удали xvidcore.dll и переименуй xvidcore_orig.dll обратно в xvidcore.dll.
      Можно удалить и остальное, что сделал мод: goh_*.ini, goh_*.log, goh_balance_profile_*.bin.
   2. Если после обновления игры в binaries\x64 лежит большой (около 1 МБ) xvidcore.dll,
      оставь его, а xvidcore_orig.dll просто удали.

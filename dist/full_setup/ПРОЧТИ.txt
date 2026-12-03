@@ -1,12 +1,13 @@
-GoH TOTAL MP OVERHAUL — мод для Gates of Hell 1.067
+GoH TOTAL MP OVERHAUL — мод для Gates of Hell 1.069
 PVP-рейтинг, онлайн, глобальный чат, реплеи, графики, компетитив-баланс
 =========================================================================
 
 Установка: закрой игру, распакуй архив куда угодно и запусти install.bat.
   Он сам найдёт игру в Steam и положит в binaries\x64:
     iphlpapi.dll       — сам мод
-    xvidcore.dll       — REA replay fix (родной xvidcore.dll игры сохраняется как xvidcore_orig.dll)
     goh_snapshots.ini  — включает мгновенную перемотку реплеев
+  Фикс реплеев REA встроен в iphlpapi.dll. Если старый архив положил свой xvidcore.dll (64 КБ),
+  install.bat вернёт игре её родной xvidcore.dll.
   Мод меняет только интерфейс: с игроками без мода играть можно.
   Если игру не нашёл: положи все файлы архива в ...\Call to Arms - Gates of Hell\binaries\x64
   и запусти install.bat оттуда. Или поставь руками: РУЧНАЯ_УСТАНОВКА.txt.

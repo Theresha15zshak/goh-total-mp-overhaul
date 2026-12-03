@@ -103,6 +103,7 @@ void rc_send(int cmd, double arg) {
 }
 
 static void ctl_msg(const char *m) { lstrcpynA(g_ctl.msg, m, sizeof g_ctl.msg); }
+int g_rea_state;
 
 // ---- safe access (the game frees objects while we look at them; no SEH on this toolchain) -------
 static int rd(const void *p, void *out, size_t n) {
@@ -677,6 +678,7 @@ static void hang_dump(void) {
 static volatile long g_ai_cell_skipped;     // guard_ai_cell below: lookups outside the AI table, skipped
 static volatile long g_reg_missing;         // guard_reg_erase below
 static volatile long g_pierce_skipped;      // guard_pierce below
+static volatile long g_poly_skipped;        // guard_polygon below
 static void dump_threads(void) {
     static HRESULT (WINAPI *get_desc)(HANDLE, PWSTR *);
     static int reports;
@@ -691,6 +693,9 @@ static void dump_threads(void) {
         static long told_pierce;
         long pierce = g_pierce_skipped;
         if (pierce != told_pierce) { rc_log("pierce: %ld hits with no source data, no damage (the game would read through null)", pierce - told_pierce); told_pierce = pierce; }
+        static long told_poly;
+        long poly = g_poly_skipped;
+        if (poly != told_poly) { rc_log("polygon: %ld tests on a broken point list answered 'outside' (the game would read through garbage)", poly - told_poly); told_poly = poly; }
     }
     if (!get_desc) get_desc = (void *)GetProcAddress(GetModuleHandleA("kernel32.dll"), "GetThreadDescription");
     for (size_t i = 0; i < 64 && g_qpc[i].tid; i++) {
@@ -1107,6 +1112,66 @@ static const uint32_t PIERCE_FN[2] = {0x759fb0, 0x759f70};          // slots 10 
 static const uint8_t PIERCE_INS[2][12] = {
     {0x40, 0x55, 0x56, 0x41, 0x56, 0x48, 0x83, 0xec, 0x60, 0x48, 0x8b, 0xaa},   // push rbp; push rsi; push r14; sub rsp, 0x60; mov rbp, [rdx+0x120]
     {0x40, 0x53, 0x48, 0x83, 0xec, 0x30, 0x48, 0x8b, 0x82, 0x20, 0x01, 0x00}};  // push rbx; sub rsp, 0x30; mov rax, [rdx+0x120]
+
+// ---- a point-in-polygon test on a broken polygon (1.069) ----------------------------------------------------------
+// 8d2b70(polygon, point) walks the polygon's points, a vector of float pairs at [rcx+0x18] .. [rcx+0x20]. A replay 24 min
+// in (2026-12-02) crashed in it at 8d2bb0 reading 0xffff..: the caller at 8ce2b0 takes the polygon as table[+0xa0] +
+// index * 0x50, and the begin pointer there held garbage (12dca409f3bd3ad5): a stale index past a rebuilt table, like the
+// AI table's. Its six callers go through a stub: a well-formed list (empty, or begin <= end, whole points, under 8 MB,
+// in user memory) goes to the game's function unchanged, so nothing in the simulation moves; a broken one answers 0,
+// "outside", which every caller treats as skip.
+#define FN_POLY_TEST 0x8d2b70
+static const uint32_t POLY_CALLS[6] = {0x8c8cf3, 0x8c8d2a, 0x8ca543, 0x8ca57a, 0x8ca750, 0x8ce2b0};
+static const uint8_t POLY_INS[12] = {0x48, 0x83, 0xec, 0x48, 0x4c, 0x8b, 0x49, 0x20, 0x48, 0x8b, 0x41, 0x18};
+
+static int guard_polygon(void) {
+    if (memcmp(g_base + FN_POLY_TEST, POLY_INS, sizeof POLY_INS)) return 0;
+    for (int i = 0; i < 6; i++) {
+        uint8_t *c = g_base + POLY_CALLS[i];
+        if (c[0] != 0xe8 || c + 5 + *(int32_t *)(c + 1) != g_base + FN_POLY_TEST) return 0;
+    }
+    uint8_t *s = page_alloc(96);
+    if (!s) return 0;
+    static const uint8_t check[59] = {
+        0x48, 0x8b, 0x41, 0x18,                     //  0 mov rax, [rcx+0x18]      begin
+        0x4c, 0x8b, 0x49, 0x20,                     //  4 mov r9, [rcx+0x20]       end
+        0x4c, 0x39, 0xc8,                           //  8 cmp rax, r9
+        0x74, 0x2e,                                 // 11 je go                    empty: the game's answer
+        0x4d, 0x89, 0xca,                           // 13 mov r10, r9
+        0x49, 0x29, 0xc2,                           // 16 sub r10, rax
+        0x72, 0x34,                                 // 19 jb bad                   end before begin
+        0x41, 0xf6, 0xc2, 0x07,                     // 21 test r10b, 7
+        0x75, 0x2e,                                 // 25 jnz bad                  not whole points
+        0x49, 0x81, 0xfa, 0x00, 0x00, 0x80, 0x00,   // 27 cmp r10, 0x800000
+        0x77, 0x25,                                 // 34 ja bad                   over 8 MB
+        0x48, 0x3d, 0x00, 0x00, 0x01, 0x00,         // 36 cmp rax, 0x10000
+        0x72, 0x1d,                                 // 42 jb bad                   begin in the null page
+        0x49, 0xba, 0x00, 0x00, 0xff, 0xff, 0xff, 0x7f, 0x00, 0x00,   // 44 mov r10, 0x7fffffff0000
+        0x4d, 0x39, 0xd1,                           // 54 cmp r9, r10
+        0x77, 0x0e};                                // 57 ja bad                   end past user memory
+    uint8_t *p = s;
+    memcpy(p, check, sizeof check); p += sizeof check;
+    static const uint8_t go[6] = {0xff, 0x25, 0, 0, 0, 0};    // 59 go: jmp [rip+0] -> the game's function
+    memcpy(p, go, sizeof go); p += sizeof go;
+    uint64_t fn = (uint64_t)(uintptr_t)(g_base + FN_POLY_TEST); memcpy(p, &fn, 8); p += 8;
+    static const uint8_t bad0[2] = {0x48, 0xb8};              // 73 bad: mov rax, &g_poly_skipped
+    memcpy(p, bad0, sizeof bad0); p += sizeof bad0;
+    uint64_t cnt = (uint64_t)(uintptr_t)&g_poly_skipped; memcpy(p, &cnt, 8); p += 8;
+    static const uint8_t bad1[6] = {0xf0, 0xff, 0x00, 0x31, 0xc0, 0xc3};   // lock inc dword [rax]; xor eax, eax; ret
+    memcpy(p, bad1, sizeof bad1); p += sizeof bad1;
+    if (p - s != 89) return 0;
+    for (int i = 0; i < 6; i++) {
+        uint8_t *c = g_base + POLY_CALLS[i];
+        int64_t rel64 = (int64_t)(s - (c + 5));
+        if (rel64 != (int32_t)rel64) return 0;
+    }
+    for (int i = 0; i < 6; i++) {
+        uint8_t *c = g_base + POLY_CALLS[i];
+        int32_t rel = (int32_t)(s - (c + 5));
+        patch(c + 1, &rel, 4);
+    }
+    return 1;
+}
 
 static int guard_pierce(void) {
     for (int i = 0; i < 2; i++) {
@@ -1766,6 +1831,7 @@ static void startup(HMODULE self) {
         if (!near_page()) { rc_log("server: no memory near its code, nothing patched"); return; }
         char server_ini[MAX_PATH];
         snprintf(server_ini, sizeof server_ini, "%sgoh_snapshots.ini", g_dir);
+        g_rea_state = rea_start(g_dir, 1, GetPrivateProfileIntA("debug", "rea", 1, server_ini));   // first, as its own copy ran
         pathing_init(g_base, server_ini, 1);
         balance_install(g_base, g_dir, page_alloc, patch, 1);
         day_install(g_base, patch, 1);
@@ -1780,6 +1846,8 @@ static void startup(HMODULE self) {
     }
     char ini[MAX_PATH];
     snprintf(ini, sizeof ini, "%sgoh_snapshots.ini", g_dir);
+    // the replay fix before any patch of ours, the order its xvidcore.dll copy had
+    g_rea_state = rea_start(g_dir, 0, GetPrivateProfileIntA("debug", "rea", 1, ini));
     census_init(g_base, g_dir, GetPrivateProfileIntA("debug", "census_after", 0, ini));
     camo_init(g_dir);
     g_census_auto = GetPrivateProfileIntA("debug", "census", 0, ini);
@@ -1835,6 +1903,7 @@ static void startup(HMODULE self) {
     rc_log("AI table guard %s", PART("ai_guard") ? guard_ai_cell() ? "on" : "unavailable (code mismatch)" : "off");
     rc_log("registry guard %s", PART("reg_erase") ? guard_reg_erase() ? "on" : "unavailable (code mismatch)" : "off");
     rc_log("pierce guard %s", PART("pierce") ? guard_pierce() ? "on" : "unavailable (code mismatch)" : "off");
+    rc_log("polygon guard %s", PART("poly_guard") ? guard_polygon() ? "on" : "unavailable (code mismatch)" : "off");
     g_media_ok = PART("media") && hook_media_play();
     rc_log("music hook %s", g_media_ok ? "ready" : "unavailable (code mismatch)");
     rc_log("seek without drawing %s", PART("filter") && hook_filter(FN_RENDER_SCREEN, RENDER_SCREEN_INS, render_filter) ? "ready" : "unavailable (code mismatch)");

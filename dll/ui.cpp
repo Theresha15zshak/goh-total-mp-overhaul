@@ -683,6 +683,18 @@ static void balance_window() {
         if (g_balance_reads)
             ImGui::TextDisabled(TR("Игра читала файл баланса: %ld раз, последний — %s", "The game read the balance file: %ld times, last — %s"), g_balance_reads,
                                 g_balance_last ? TR("компетитив", "competitive") : TR("ваниль", "vanilla"));
+        // the REA replay fix (rea.c): without it replays drift from the battle on 1.069
+        if (g_rea_state == REA_OURS || g_rea_state == REA_FILE_PORT)
+            ImGui::TextDisabled("%s", TR("Исправление реплеев (REA): работает", "Replay fix (REA): on"));
+        else if (g_rea_state == REA_FILE_OTHER)
+            ImGui::TextDisabled("%s", TR("Исправление реплеев: работает xvidcore.dll другого мода (Replays Unlocked)",
+                                         "Replay fix: another mod's xvidcore.dll runs it (Replays Unlocked)"));
+        else
+            ImGui::TextColored(ImColor(235, 90, 70), "%s", g_rea_state == REA_FILE_OLD
+                ? TR("Исправление реплеев: старый xvidcore.dll, реплеи будут дёргаться. Мод уже поменял файлы: перезапустите игру.",
+                     "Replay fix: an old xvidcore.dll, replays will jitter. The mod has swapped the files: restart the game.")
+                : TR("Исправление реплеев выключено: реплеи могут расходиться с боем (goh_replay.log).",
+                     "Replay fix off: replays may drift from the battle (goh_replay.log)."));
     }
     ImGui::TextDisabled("%s", TR("Shift+F7 — скрыть", "Shift+F7 — hide"));
     ImGui::End();
@@ -927,6 +939,9 @@ static const char *NEWS_RU[] = {
     "Реплеи: игра больше не вылетает и не зависает при выходе из реплея",
     "Реплеи: исправлено чтение за пределами таблицы ИИ в реплеях",
     "Реплеи: исправлен вылет при просмотре (ACCESS_VIOLATION в ia:call, урон от пробивающего попадания)",
+    "Реплеи: фикс REA встроен в мод и работает на 1.069 — пехота и техника больше не дёргаются, реплей идёт как бой",
+    "Реплеи: исправлен вылет посреди длинного реплея (EXCEPTION_ACCESS_VIOLATION в main_loop, 8d2bb0)",
+    "Отдельный xvidcore.dll больше не нужен: старый из прошлых архивов мод сам меняет на родной файл игры",
 };
 static const char *NEWS_EN[] = {
     "Competitive: infantry answers orders much faster, groups turn together",
@@ -961,6 +976,9 @@ static const char *NEWS_EN[] = {
     "Replays: the game no longer crashes or hangs when you leave a replay",
     "Replays: fixed a read past the end of the AI table in replays",
     "Replays: fixed a crash while watching (ACCESS_VIOLATION in ia:call, damage of a piercing hit)",
+    "Replays: the REA fix is built into the mod and works on 1.069: infantry and vehicles no longer jitter, the replay goes like the battle",
+    "Replays: fixed a crash halfway through a long replay (EXCEPTION_ACCESS_VIOLATION in main_loop, 8d2bb0)",
+    "No separate xvidcore.dll any more: the mod swaps the old one of earlier packs back to the game's own file",
 };
 
 // which news the player has read: by their text, so a build with the same news stays quiet

@@ -1,12 +1,13 @@
-GoH TOTAL MP OVERHAUL — mod for Gates of Hell 1.067
+GoH TOTAL MP OVERHAUL — mod for Gates of Hell 1.069
 PVP rating, online list, global chat, replays, charts, competitive balance
 ==========================================================================
 
 Install: close the game, unpack the archive anywhere and run install.bat.
   It finds the game in Steam and puts into binaries\x64:
     iphlpapi.dll       - the mod itself
-    xvidcore.dll       - REA replay fix (the game's own xvidcore.dll is kept as xvidcore_orig.dll)
     goh_snapshots.ini  - turns on instant replay seeking
+  The REA replay fix is inside iphlpapi.dll. If an older pack put its xvidcore.dll (64 KB) there,
+  install.bat gives the game its own xvidcore.dll back.
   The mod changes only the interface: you can play with players who don't have it.
   If the game is not found: put all files of the archive into ...\Call to Arms - Gates of Hell\binaries\x64
   and run install.bat from there. Or install by hand: MANUAL_INSTALL_EN.txt.

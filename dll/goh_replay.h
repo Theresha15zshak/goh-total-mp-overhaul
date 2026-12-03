@@ -281,6 +281,10 @@ extern int g_census_auto;                   // [debug] census=1: also when the r
 
 void rc_send(int cmd, double arg);
 void rc_log(const char *fmt, ...);
+// the REA replay fix run from the mod (rea.c): what runs it this time
+enum { REA_OFF, REA_OURS, REA_FILE_PORT, REA_FILE_OLD, REA_FILE_OTHER };
+int rea_start(const char *dir, int server, int on);
+extern int g_rea_state;
 extern int g_ui_draw;                // ui.cpp, [debug] ui_draw=0: the panel draws nothing
 void ui_present(void *device);   // ui.cpp: the game is about to present its frame (eRenderDevice*)
 

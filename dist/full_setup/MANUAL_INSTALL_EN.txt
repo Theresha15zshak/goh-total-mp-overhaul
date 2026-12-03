@@ -10,11 +10,11 @@ If you don't know where it is: Steam -> right click the game -> Manage -> Browse
 
 1. Files into GAME\binaries\x64
 ------------------------------
-  a) Find xvidcore.dll there (the game's file, about 1 MB) and rename it to xvidcore_orig.dll.
-     Don't delete it: the replay fix needs it.
-  b) Copy three files from the "files" folder of this archive there:
-       files\iphlpapi.dll       - the mod itself
-       files\xvidcore.dll       - the replay fix (about 64 KB)
+  a) Only if an older pack was installed: when xvidcore_orig.dll is there and xvidcore.dll is small
+     (about 64 KB), delete xvidcore.dll and rename xvidcore_orig.dll to xvidcore.dll.
+     The replay fix is inside iphlpapi.dll now.
+  b) Copy two files from the "files" folder of this archive there:
+       files\iphlpapi.dll       - the mod itself, with the replay fix
        files\goh_snapshots.ini  - turns on instant replay seeking
      If Windows asks about replacing, say yes.
 
@@ -35,8 +35,8 @@ If you don't know where it is: Steam -> right click the game -> Manage -> Browse
 
 Manual removal
 ==============
-  1. Delete iphlpapi.dll, goh_snapshots.ini, goh_online.ini and xvidcore.dll from GAME\binaries\x64,
-     then rename xvidcore_orig.dll back to xvidcore.dll.
+  1. Delete iphlpapi.dll, goh_snapshots.ini and goh_online.ini from GAME\binaries\x64. Only if
+     xvidcore_orig.dll is there: delete xvidcore.dll and rename xvidcore_orig.dll back to xvidcore.dll.
      You can delete the rest the mod made too: goh_*.ini, goh_*.log, goh_balance_profile_*.bin.
   2. If after a game update a big (about 1 MB) xvidcore.dll is in binaries\x64, keep it and just delete
      xvidcore_orig.dll.

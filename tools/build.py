@@ -20,7 +20,7 @@ if VARIANT == 'competitive':
     CFLAGS.append('-DCOMPETITIVE_ONLY')
 
 C_SRC = ['dll/goh_replay.c', 'dll/proxy_iphlpapi.c', 'dll/snap.c', 'dll/keep.c', 'dll/lz.c', 'dll/prof.c', 'dll/balance.c',
-         'dll/online.c', 'dll/pvp.c', 'dll/always_day.c', 'dll/farshoot.c', 'dll/pathing.c', 'dll/uistat.c', 'dll/census.c', 'dll/report.c', 'dll/steamlobby.c', 'dll/update.c']
+         'dll/online.c', 'dll/pvp.c', 'dll/always_day.c', 'dll/farshoot.c', 'dll/pathing.c', 'dll/uistat.c', 'dll/census.c', 'dll/report.c', 'dll/steamlobby.c', 'dll/update.c', 'dll/rea.c']
 CPP_SRC = ['dll/ui.cpp', 'dll/music.cpp'] + [os.path.join(IMGUI, f) for f in
                             ('imgui.cpp', 'imgui_draw.cpp', 'imgui_tables.cpp', 'imgui_widgets.cpp',
                              'backends/imgui_impl_dx11.cpp', 'backends/imgui_impl_win32.cpp')]
@@ -249,6 +249,30 @@ def ui_header():
         open(h, 'w').write(text)
 
 
+REA_SRC = os.path.join(ROOT, 'third_party', 'rea', 'xvidcore_rea_1067.dll')
+REA_SHA = '8f60628635cf'
+
+
+def rea_header():
+    """the REA replay fix ported to 1.069 (tools/rea_port.py) as bytes for dll/rea.c, which runs it from memory:
+    replays stay true to the battle without a second DLL in the game folder"""
+    import hashlib
+    h = os.path.join(OBJ, 'rea_image.h')
+    if not os.path.exists(REA_SRC):
+        print('WARNING: no', REA_SRC, '- the build has no replay fix (replays drift on 1.069)')
+        text = '// made by tools/build.py: no REA source\nstatic const unsigned char REA_IMAGE[] = {0};\n'
+    else:
+        port = os.path.join(OBJ, 'rea_1069.dll')
+        subprocess.run([sys.executable, os.path.join(ROOT, 'tools', 'rea_port.py'), REA_SRC, port], check=True, capture_output=True)
+        d = open(port, 'rb').read()
+        assert hashlib.sha256(d).hexdigest().startswith(REA_SHA), 'the REA port changed'
+        text = chr(10).join(['// made by tools/build.py from %s by tools/rea_port.py: do not edit' % os.path.basename(REA_SRC),
+                             'static const unsigned char REA_IMAGE[] = {'] +
+                            [' ' + ','.join(str(c) for c in d[j:j + 40]) + ',' for j in range(0, len(d), 40)] + ['};', ''])
+    if not os.path.exists(h) or open(h).read() != text:
+        open(h, 'w').write(text)
+
+
 def balance_tag(data_text):
     """version of the switch shown to players: the same for every build (full or competitive) made from the
     same dll/balance.c and the same copies, so equal tags mean the games agree on every purchase"""
@@ -275,6 +299,7 @@ def main():
     tag = balance_tag(balance_header())
     ui_header()
     update_key_header()
+    rea_header()
     CFLAGS.append('-DBALANCE_TAG="%s"' % tag)
     version = mod_version()
     CFLAGS.append('-DMOD_VERSION="%s"' % version)
